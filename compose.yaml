@@ -2,7 +2,7 @@ services:
   nginx:
     image: nginx:1.27-alpine
     ports:
-      - "80:80"
+      - "${HOST_PORT:-80}:80"
       - "443:443"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
@@ -23,7 +23,7 @@ services:
       PORT: "8000"
       PROXY_HEADERS: "1"  # реальный IP клиента из X-Forwarded-For от nginx
       SHOP_DB: /app/data/shop.sqlite3
-      COOKIE_SECURE: "1"  # нужен HTTPS; для локальной проверки по http поставьте "0"
+      COOKIE_SECURE: ${COOKIE_SECURE:-1} # нужен HTTPS; для локальной проверки по http поставьте "0"
       SHOP_ADMIN_TOKEN: ${SHOP_ADMIN_TOKEN:-}
       SHOP_PROMO: ${SHOP_PROMO:-DEBUG10}
     volumes:
