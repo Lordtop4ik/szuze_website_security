@@ -12,6 +12,9 @@ services:
     volumes:
       - shop-data:/app/data
     restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy # Запускаем web только после готовности Redis
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/products', timeout=2).close()"]
       interval: 10s
@@ -19,5 +22,21 @@ services:
       retries: 3
       start_period: 10s
 
+  # 👇 НОВЫЙ СЕРВИС
+  redis:
+    image: redis:7-alpine
+    container_name: szuze-redis
+    # Порты наружу не пробрасываем ради безопасности, доступ только внутри сети Docker
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis-data:/data # Опционально: сохранение банов и лимитов при перезапуске Redis
+    command: redis-server --appendonly yes # Включаем AOF для персистентности (опционально)
+
 volumes:
   shop-data:
+  redis-data: # 👈 Новый volume для Redis

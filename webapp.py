@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from guard import SecurityConfig, SecurityMiddleware
+from guard.lifespan import guard_lifespan 
 
 import api_docs as docs
 from auth_service import authenticate_user
@@ -24,16 +25,20 @@ ROOT = Path(__file__).resolve().parent
 MAX_BODY_BYTES = 32768
 
 ddos_config = SecurityConfig(
+    passive_mode=False,  # На время разработки — обязательно!
+    
     enable_redis=True,
-    redis_url="redis://localhost:6379/0",
-    redis_pool_size=30,            # Увеличенный пул для параллельных запросов
-    redis_fail_open=False,         # При падении Redis — 503, а не отключение защиты
+    redis_url="redis://redis:6379/0",
+    redis_max_connections=30,
+    redis_fail_open=False,
 
-    rate_limit=50,                 # Глобальный лимит: 50 запросов...
-    rate_limit_window=60,          # ...в минуту с одного IP
 
-    auto_ban_threshold=5,          # Бан после 5 нарушений (лимит + угрозы)
-    auto_ban_duration=86400,       # Бан на 24 часа
+    whitelist=["127.0.0.1", "::1", "172.16.0.0/12", "192.168.0.0/16", "10.0.0.0/8"],
+
+    rate_limit=50,          
+    rate_limit_window=60,
+    auto_ban_threshold=20,    
+    auto_ban_duration=86400,
 )
 
 
@@ -87,7 +92,8 @@ def create_app(database=None, cookie_secure=None):
     @asynccontextmanager
     async def lifespan(app):
         prepare_database(database, ROOT / 'site/catalog.js')
-        yield
+        async with guard_lifespan(app):
+            yield
 
     app = FastAPI(
         title='Магазин — API',
@@ -95,6 +101,8 @@ def create_app(database=None, cookie_secure=None):
         swagger_ui_parameters={'withCredentials': True},
         lifespan=lifespan,
     )
+    app.add_middleware(SecurityMiddleware, config=ddos_config)
+
     templates = Jinja2Templates(directory=ROOT / 'templates')
 
     @app.middleware('http')
