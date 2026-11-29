@@ -1,4 +1,8 @@
-"""FastAPI transport; shop rules stay in shop_api, authentication in auth routes."""
+"""FastAPI transport; shop rules stay in shop_api, authentication in auth routes.
+
+Защита от ботов (лимиты по IP, таймауты, баны) вынесена в nginx.
+Здесь остаётся только то, что nginx не видит: CSRF, сессии и лимит попыток входа.
+"""
 from contextlib import asynccontextmanager, closing
 import hashlib
 import json
@@ -14,8 +18,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from guard import SecurityConfig, SecurityMiddleware
-from guard.lifespan import guard_lifespan 
 
 import api_docs as docs
 from auth_service import authenticate_user
@@ -24,22 +26,9 @@ from shop_api import ApiError, ShopService, connect, prepare_database
 ROOT = Path(__file__).resolve().parent
 MAX_BODY_BYTES = 32768
 
-ddos_config = SecurityConfig(
-    passive_mode=False,  # На время разработки — обязательно!
-    
-    enable_redis=True,
-    redis_url="redis://redis:6379/0",
-    redis_max_connections=30,
-    redis_fail_open=False,
-
-
-    whitelist=["127.0.0.1", "::1", "172.16.0.0/12", "192.168.0.0/16", "10.0.0.0/8"],
-
-    rate_limit=50,          
-    rate_limit_window=60,
-    auto_ban_threshold=20,    
-    auto_ban_duration=86400,
-)
+LOGIN_WINDOW = 900        # секунд
+LOGIN_MAX_BY_IP = 10      # неудачных попыток с одного IP за окно
+LOGIN_MAX_BY_USER = 20    # неудачных попыток на одно имя за окно
 
 
 def client_ip(request):
@@ -92,8 +81,7 @@ def create_app(database=None, cookie_secure=None):
     @asynccontextmanager
     async def lifespan(app):
         prepare_database(database, ROOT / 'site/catalog.js')
-        async with guard_lifespan(app):
-            yield
+        yield
 
     app = FastAPI(
         title='Магазин — API',
@@ -101,7 +89,6 @@ def create_app(database=None, cookie_secure=None):
         swagger_ui_parameters={'withCredentials': True},
         lifespan=lifespan,
     )
-    app.add_middleware(SecurityMiddleware, config=ddos_config)
 
     templates = Jinja2Templates(directory=ROOT / 'templates')
 
@@ -146,6 +133,20 @@ def create_app(database=None, cookie_secure=None):
     def destination(value):
         return '/?view=checkout' if value == 'checkout' else '/'
 
+    def throttled(username, ip):
+        since = time.time() - LOGIN_WINDOW
+        with closing(connect(database)) as conn:
+            by_ip = conn.execute('SELECT COUNT(*) FROM login_attempts WHERE ts>? AND ip=?',
+                                 (since, ip)).fetchone()[0]
+            by_user = conn.execute('SELECT COUNT(*) FROM login_attempts WHERE ts>? AND username=?',
+                                   (since, username)).fetchone()[0]
+        return by_ip >= LOGIN_MAX_BY_IP or by_user >= LOGIN_MAX_BY_USER
+
+    def record_failure(username, ip):
+        with closing(connect(database)) as conn, conn:
+            conn.execute('DELETE FROM login_attempts WHERE ts<?', (time.time() - LOGIN_WINDOW,))
+            conn.execute('INSERT INTO login_attempts VALUES (?, ?, ?)', (username, ip, time.time()))
+
     @app.get(
         '/api/auth/me', tags=['Сессия'], summary='Получить сессию и CSRF-токен',
         description='Создаёт гостевую сессию, если действующей сессии ещё нет.',
@@ -188,11 +189,16 @@ def create_app(database=None, cookie_secure=None):
         current = session(request)
         check_csrf(current, data.get('csrf'))
         register = request.url.path == '/register'
+        username, ip = data.get('username', '')[:80], client_ip(request)
         try:
+            if throttled(username, ip):
+                raise ApiError(429, 'Слишком много попыток. Подождите 15 минут.')
             user_id = authenticate_user(
                 database, data.get('username', ''), data.get('password', ''), register=register
             )
         except ApiError as error:
+            if error.status != 429:
+                record_failure(username, ip)
             return templates.TemplateResponse(
                 request=request,
                 name='auth.html',

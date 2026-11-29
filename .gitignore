@@ -15,4 +15,4 @@ __pycache__/
 *.sqlite3*
 *.log
 myenv/
-
+logs/
