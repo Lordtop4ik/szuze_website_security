@@ -1,5 +1,5 @@
 UV ?= uv
-.PHONY: run pack test docker-build docker-run
+.PHONY: run pack test docker-build docker-run up down logs smoke
 run:
 	$(UV) run --locked python main.py
 pack:
@@ -7,6 +7,19 @@ pack:
 test:
 	node tests/shop.test.cjs
 	$(UV) run --locked pytest -q
+# Полный стенд: nginx + приложение (http://localhost, порт задаёт HOST_PORT)
+up:
+	docker compose up --build -d
+down:
+	docker compose down
+logs:
+	docker compose logs -f
+# Проверка стенда через nginx; при занятом порте 80: HOST_PORT=8080 make smoke
+smoke:
+	docker compose up --build -d --wait --wait-timeout 60
+	$(UV) run --locked python tests/compose_smoke.py
+	docker compose down
+# Одиночный контейнер приложения без nginx, без тома и без сетевой защиты
 docker-build:
 	docker build -t shop-python .
 docker-run:

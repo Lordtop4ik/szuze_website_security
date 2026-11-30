@@ -1,7 +1,7 @@
 """FastAPI transport; shop rules stay in shop_api, authentication in auth routes.
 
 Защита от ботов (лимиты по IP, таймауты, баны) вынесена в nginx.
-Здесь остаётся только то, что nginx не видит: CSRF, сессии и лимит попыток входа.
+Здесь остаётся только то, что nginx не видит: CSRF и сессии; лимит попыток входа живёт в auth_service.
 """
 from contextlib import asynccontextmanager, closing
 import hashlib
@@ -25,10 +25,6 @@ from shop_api import ApiError, ShopService, connect, prepare_database
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY_BYTES = 32768
-
-LOGIN_WINDOW = 900        # секунд
-LOGIN_MAX_BY_IP = 10      # неудачных попыток с одного IP за окно
-LOGIN_MAX_BY_USER = 20    # неудачных попыток на одно имя за окно
 
 
 def client_ip(request):
@@ -133,20 +129,6 @@ def create_app(database=None, cookie_secure=None):
     def destination(value):
         return '/?view=checkout' if value == 'checkout' else '/'
 
-    def throttled(username, ip):
-        since = time.time() - LOGIN_WINDOW
-        with closing(connect(database)) as conn:
-            by_ip = conn.execute('SELECT COUNT(*) FROM login_attempts WHERE ts>? AND ip=?',
-                                 (since, ip)).fetchone()[0]
-            by_user = conn.execute('SELECT COUNT(*) FROM login_attempts WHERE ts>? AND username=?',
-                                   (since, username)).fetchone()[0]
-        return by_ip >= LOGIN_MAX_BY_IP or by_user >= LOGIN_MAX_BY_USER
-
-    def record_failure(username, ip):
-        with closing(connect(database)) as conn, conn:
-            conn.execute('DELETE FROM login_attempts WHERE ts<?', (time.time() - LOGIN_WINDOW,))
-            conn.execute('INSERT INTO login_attempts VALUES (?, ?, ?)', (username, ip, time.time()))
-
     @app.get(
         '/api/auth/me', tags=['Сессия'], summary='Получить сессию и CSRF-токен',
         description='Создаёт гостевую сессию, если действующей сессии ещё нет.',
@@ -189,16 +171,12 @@ def create_app(database=None, cookie_secure=None):
         current = session(request)
         check_csrf(current, data.get('csrf'))
         register = request.url.path == '/register'
-        username, ip = data.get('username', '')[:80], client_ip(request)
         try:
-            if throttled(username, ip):
-                raise ApiError(429, 'Слишком много попыток. Подождите 15 минут.')
             user_id = authenticate_user(
-                database, data.get('username', ''), data.get('password', ''), register=register
+                database, data.get('username', ''), data.get('password', ''),
+                register=register, ip=client_ip(request),
             )
         except ApiError as error:
-            if error.status != 429:
-                record_failure(username, ip)
             return templates.TemplateResponse(
                 request=request,
                 name='auth.html',

@@ -2,14 +2,13 @@
 from contextlib import closing
 import hmac
 import json
-import os
 import re
 from secrets import randbelow
 import sqlite3
 from urllib.parse import parse_qs
 
 PRODUCT_FIELDS = ('id', 'name', 'price', 'category', 'description', 'image', 'stock')
-PROMO = os.getenv('SHOP_PROMO', 'DEBUG10')  # в проде задайте SHOP_PROMO в окружении
+PROMO = 'DEBUG10'
 
 
 class ApiError(Exception):
@@ -136,7 +135,7 @@ class ShopService:
 
     def get_products(self, query):
         params = parse_qs(query)
-        needle = params.get('q', [''])[0].strip().casefold()[:100]
+        needle = params.get('q', [''])[0].strip().casefold()
         category = params.get('category', [''])[0]
         with closing(connect(self.database)) as conn:
             products = [
