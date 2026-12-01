@@ -8,6 +8,9 @@ import httpx
 
 # nginx отвечает только на известные Host; запрос с Host: 127.0.0.1 получил бы 444.
 HOST_HEADER = os.environ.get('SMOKE_HOST', 'localhost')
+# nginx блокирует пустой UA и HTTP-библиотеки, поэтому тест представляется браузером.
+BROWSER_UA = ('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) '
+              'Chrome/124.0 Safari/537.36 compose-smoke')
 
 
 def wait_ready(client, seconds=60):
@@ -33,10 +36,13 @@ def duck_stock(client):
 
 def main():
     port = os.environ.get('HOST_PORT', '80')
-    with httpx.Client(base_url=f'http://127.0.0.1:{port}', headers={'Host': HOST_HEADER}, timeout=10) as client:
+    with httpx.Client(base_url=f'http://127.0.0.1:{port}', headers={'Host': HOST_HEADER, 'User-Agent': BROWSER_UA}, timeout=10) as client:
         wait_ready(client)
         for path in ('/', '/login', '/register'):
             assert client.get(path).status_code == 200, path
+        # Проверка User-Agent на nginx: инструменты и библиотеки получают 403, до приложения не доходят.
+        for agent in ('curl/8.5.0', 'python-requests/2.31.0'):
+            assert client.get('/', headers={'User-Agent': agent}).status_code == 403, agent
         csrf = client.get('/api/auth/me').json()['csrf']
         username = 'smoke_' + secrets.token_hex(6)
         response = client.post('/register', data={

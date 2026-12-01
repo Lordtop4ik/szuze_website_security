@@ -24,6 +24,7 @@ def test_registration_page_contains_password_field(live_client):
 @pytest.mark.parametrize('path', [
     '/absent.txt', '/README.md', '/Main.java', '/Program.cs', '/main.go',
     '/NuGet.Config', '/main.py', '/auth_service.py', '/api_docs.py', '/data/shop.sqlite3',
+    '/shield.py'
 ])
 def test_live_server_does_not_expose_private_files(live_client, path):
     assert live_client.get(path).status_code == 404

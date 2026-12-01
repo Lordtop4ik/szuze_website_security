@@ -132,7 +132,7 @@ def stop_server(process):
 @pytest.fixture(scope='session')
 def live_project(tmp_path_factory):
     project = tmp_path_factory.mktemp('live-project')
-    for module in ('main.py', 'webapp.py', 'shop_api.py', 'auth_service.py', 'api_docs.py'):
+    for module in ('main.py', 'webapp.py', 'shop_api.py', 'auth_service.py', 'api_docs.py', 'shield.py'):
         shutil.copy2(ROOT / module, project)
     for directory in ('site', 'templates'):
         shutil.copytree(ROOT / directory, project / directory)

@@ -1,5 +1,5 @@
 UV ?= uv
-.PHONY: run pack test docker-build docker-run up down logs smoke
+.PHONY: run pack test docker-build docker-run up down logs smoke datacenter-ips
 run:
 	$(UV) run --locked python main.py
 pack:
@@ -19,6 +19,10 @@ smoke:
 	docker compose up --build -d --wait --wait-timeout 60
 	$(UV) run --locked python tests/compose_smoke.py
 	docker compose down
+# Обновить список диапазонов дата-центров для фильтра по IP, затем перечитать конфиг nginx
+datacenter-ips:
+	python3 scripts/update_datacenter_ips.py
+	-docker compose exec nginx nginx -s reload
 # Одиночный контейнер приложения без nginx, без тома и без сетевой защиты
 docker-build:
 	docker build -t shop-python .
