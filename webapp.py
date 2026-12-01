@@ -1,4 +1,8 @@
-"""FastAPI transport; shop rules stay in shop_api, authentication in auth routes."""
+"""FastAPI transport; shop rules stay in shop_api, authentication in auth routes.
+
+Защита от ботов (лимиты по IP, таймауты, баны) вынесена в nginx.
+Здесь остаётся только то, что nginx не видит: CSRF и сессии; лимит попыток входа живёт в auth_service.
+"""
 from contextlib import asynccontextmanager, closing
 import hashlib
 import json
@@ -81,6 +85,7 @@ def create_app(database=None, cookie_secure=None):
         swagger_ui_parameters={'withCredentials': True},
         lifespan=lifespan,
     )
+
     templates = Jinja2Templates(directory=ROOT / 'templates')
 
     @app.middleware('http')
@@ -168,7 +173,8 @@ def create_app(database=None, cookie_secure=None):
         register = request.url.path == '/register'
         try:
             user_id = authenticate_user(
-                database, data.get('username', ''), data.get('password', ''), register=register
+                database, data.get('username', ''), data.get('password', ''),
+                register=register, ip=client_ip(request),
             )
         except ApiError as error:
             return templates.TemplateResponse(

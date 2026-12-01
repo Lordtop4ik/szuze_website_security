@@ -29,6 +29,7 @@ jobs:
     env:
       COMPOSE_PROJECT_NAME: czuze-ci
       HOST_PORT: "18080"
+      COOKIE_SECURE: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

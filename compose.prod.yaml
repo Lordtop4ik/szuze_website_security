@@ -1,0 +1,11 @@
+# Боевой запуск с TLS (сертификат выпущен на хосте через certbot).
+#   NGINX_CONF=./nginx.prod.conf docker compose -f compose.yaml -f compose.prod.yaml up -d --build
+services:
+  nginx:
+    ports:
+      - "443:443"
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+  web:
+    environment:
+      COOKIE_SECURE: "1"
