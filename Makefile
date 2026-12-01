@@ -1,5 +1,5 @@
 UV ?= uv
-.PHONY: run pack test docker-build docker-run up down logs smoke datacenter-ips
+.PHONY: run pack test docker-build docker-run up down logs smoke datacenter-ips protection-check
 run:
 	$(UV) run --locked python main.py
 pack:
@@ -23,6 +23,9 @@ smoke:
 datacenter-ips:
 	python3 scripts/update_datacenter_ips.py
 	-docker compose exec nginx nginx -s reload
+# Имитация ботов: показывает, что отсекает щит (стенд должен быть запущен: make up)
+protection-check:
+	python3 scripts/protection_check.py
 # Одиночный контейнер приложения без nginx, без тома и без сетевой защиты
 docker-build:
 	docker build -t shop-python .

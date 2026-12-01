@@ -30,6 +30,9 @@ class Clock:
 @pytest.fixture
 def make_client(tmp_path, monkeypatch):
     monkeypatch.delenv('SHIELD_ENABLED', raising=False)
+    no_list = tmp_path / 'нет-списка.conf'   # тесты не зависят от сгенерированного списка дата-центров
+    monkeypatch.setenv('SHIELD_DATACENTER_FILE', str(no_list))
+    monkeypatch.setenv('SHIELD_TRUSTED_FILE', str(no_list))
     clients = []
 
     def make(**options):
@@ -117,6 +120,7 @@ def test_blocked_requests_do_not_use_up_the_rate_limit(make_client, monkeypatch)
 def test_app_takes_client_ip_from_proxy_header(tmp_path, monkeypatch):
     # Так приложение видит запросы за nginx: uvicorn с proxy_headers подменяет client.host.
     monkeypatch.delenv('SHIELD_ENABLED', raising=False)
+    monkeypatch.setenv('SHIELD_TRUSTED_FILE', str(tmp_path / 'нет-списка.conf'))
     app = ProxyHeadersMiddleware(
         webapp.create_app(database=tmp_path / 'shop.sqlite3', cookie_secure=False,
                           shield={'datacenter_networks': DATACENTER}),
