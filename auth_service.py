@@ -1,6 +1,7 @@
-"""Проверка учётных данных и работа с пользователями."""
+"""Проверка учётных данных, регистрация и лимит неудачных попыток входа."""
 
 from contextlib import closing
+from pathlib import Path
 import re
 import sqlite3
 import time
@@ -12,23 +13,28 @@ from shop_api import ApiError, connect
 passwords = PasswordHash.recommended()
 DUMMY_HASH = passwords.hash('dummy-password')
 
-# Лимит неудачных попыток входа и регистрации. Пороги, проверка и запись попыток — только здесь.
+# Лимит неудачных попыток входа и регистрации. Пороги, проверка и запись попыток находятся только здесь.
 LOGIN_WINDOW = 900        # секунд
 LOGIN_MAX_BY_IP = 10      # неудач с одного IP за окно
 LOGIN_MAX_BY_USER = 20    # неудач на один аккаунт за окно
 
 
-def normalize_username(username):
+def normalize_username(username: str) -> str:
+    """Приводит логин к виду, в котором он хранится и ищется: без пробелов по краям, в нижнем регистре."""
     return username.strip().lower()
 
 
-def attempt_key(username):
-    # Один ключ и для подсчёта попыток, и для поиска аккаунта: Alice, " alice" и ALICE совпадают.
-    # Срез защищает таблицу от гигантских строк; настоящие логины не длиннее 32 символов.
+def attempt_key(username: str) -> str:
+    """Возвращает ключ аккаунта для подсчёта попыток: тот же нормализованный логин, что и при поиске.
+
+    Поэтому Alice, " alice" и ALICE считаются одним аккаунтом. Срез защищает таблицу от гигантских
+    строк; настоящие логины не длиннее 32 символов.
+    """
     return normalize_username(username)[:64]
 
 
-def throttled(database, key, ip):
+def throttled(database: Path, key: str, ip: str) -> bool:
+    """Сообщает, исчерпал ли аккаунт (key) или адрес (ip) лимит неудачных попыток за окно LOGIN_WINDOW."""
     since = time.time() - LOGIN_WINDOW
     with closing(connect(database)) as conn:
         by_user = conn.execute('SELECT COUNT(*) FROM login_attempts WHERE ts>? AND username=?',
@@ -38,13 +44,15 @@ def throttled(database, key, ip):
     return by_user >= LOGIN_MAX_BY_USER or by_ip >= LOGIN_MAX_BY_IP
 
 
-def record_failure(database, key, ip):
+def record_failure(database: Path, key: str, ip: str) -> None:
+    """Записывает неудачную попытку и удаляет записи старше окна LOGIN_WINDOW."""
     with closing(connect(database)) as conn, conn:
         conn.execute('DELETE FROM login_attempts WHERE ts<?', (time.time() - LOGIN_WINDOW,))
         conn.execute('INSERT INTO login_attempts VALUES (?, ?, ?)', (key, ip, time.time()))
 
 
-def register_user(database, username, password):
+def register_user(database: Path, username: str, password: str) -> int:
+    """Создаёт пользователя с хешем пароля и возвращает его id; занятый логин даёт ApiError 409."""
     with closing(connect(database)) as conn, conn:
         try:
             return conn.execute(
@@ -55,7 +63,12 @@ def register_user(database, username, password):
             raise ApiError(409, 'Этот логин уже занят.') from None
 
 
-def verify_credentials(database, username, password):
+def verify_credentials(database: Path, username: str, password: str) -> int:
+    """Проверяет логин и пароль и возвращает id пользователя; иначе ApiError 401.
+
+    Для несуществующего логина всё равно проверяется фиктивный хеш, чтобы время ответа не выдавало,
+    есть ли такой аккаунт.
+    """
     with closing(connect(database)) as conn:
         user = conn.execute('SELECT * FROM users WHERE username=?', (username,)).fetchone()
     valid = passwords.verify(password, user['password_hash'] if user else DUMMY_HASH)
@@ -64,7 +77,12 @@ def verify_credentials(database, username, password):
     raise ApiError(401, 'Неверный логин или пароль.')
 
 
-def authenticate_user(database, username, password, *, register, ip=''):
+def authenticate_user(database: Path, username: str, password: str, *, register: bool, ip: str = '') -> int:
+    """Регистрирует или авторизует пользователя и возвращает его id.
+
+    Сначала проверяется лимит неудачных попыток (ApiError 429), затем формат логина и пароля (422).
+    Любая ошибка проверки записывается как неудачная попытка. Без ip лимит по адресу не применяется.
+    """
     key = attempt_key(username)
     if throttled(database, key, ip):
         raise ApiError(429, 'Слишком много попыток. Подождите 15 минут.')

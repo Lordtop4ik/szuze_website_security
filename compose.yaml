@@ -4,7 +4,8 @@ services:
     ports:
       - "${HOST_PORT:-80}:80"
     volumes:
-      - "${NGINX_CONF:-./nginx.conf}:/etc/nginx/nginx.conf:ro"
+      - "${NGINX_CONF:-./nginx/nginx.conf}:/etc/nginx/nginx.conf:ro"
+      - ./nginx:/etc/nginx/shop:ro
       - ./site:/srv/site:ro
       - ./logs:/var/log/nginx
       - nginx-cache:/var/cache/nginx
@@ -23,12 +24,14 @@ services:
       PROXY_HEADERS: "1"  # реальный IP клиента из X-Forwarded-For от nginx
       SHOP_DB: /app/data/shop.sqlite3
       COOKIE_SECURE: ${COOKIE_SECURE:-0}  # 0 для HTTP; боевой compose.prod.yaml ставит 1
+      SHIELD_ENABLED: "1"  # второй уровень щита в приложении (shield.py)
       SHOP_ADMIN_TOKEN: ${SHOP_ADMIN_TOKEN:-}
     volumes:
       - shop-data:/app/data
+      - ./nginx:/app/nginx:ro   # списки IP (дата-центры, доверенные) общие с nginx
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/products', timeout=2).close()"]
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8000/api/products', headers={'User-Agent': 'healthcheck'}), timeout=2).close()"]
       interval: 10s
       timeout: 3s
       retries: 3
