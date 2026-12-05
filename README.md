@@ -27,13 +27,13 @@
 ├── site/                статика: главная, CSS, JS, картинки
 ├── templates/           HTML-шаблоны форм входа и регистрации
 ├── nginx/               всё про nginx (первый уровень щита)
-│   ├── nginx.conf, nginx.prod.conf     основной конфиг и вариант с TLS
+│   ├── nginx.conf, nginx.prod.conf, nginx.tunnel.conf  основной, TLS и Cloudflare Tunnel конфиги
 │   ├── shield.conf, shield_server.conf правила User-Agent и IP
 │   ├── trusted_ips.conf, datacenter_ips.conf  списки адресов
 │   └── certs/           сертификат и ключ для TLS-варианта (make cert, в git не попадает)
 ├── scripts/             update_datacenter_ips.py, generate_cert.sh (сертификат для примера)
 ├── tests/               pytest и JS-тесты; tests/compose/ проверяет работающий стенд (nginx + приложение)
-├── Dockerfile, compose.yaml, compose.prod.yaml
+├── Dockerfile, compose.yaml, compose.prod.yaml, compose.tunnel.yaml
 ├── Makefile, pyproject.toml, uv.lock, requirements.txt, .env.example
 └── README.md, REPORT.md
 ```
@@ -90,7 +90,8 @@ uv подберёт Python 3.12 и подготовит окружение по 
 | `SHOP_DB` | `data/shop.sqlite3` | путь к базе, вне `site/` |
 | `SHOP_ADMIN_TOKEN` | пусто | включает `PUT /api/products/{id}` |
 | `HOST_PORT` | `80` | порт nginx на хосте (Compose) |
-| `NGINX_CONF` | `./nginx/nginx.conf` | какой конфиг nginx монтировать (`./nginx/nginx.prod.conf` для TLS) |
+| `NGINX_CONF` | `./nginx/nginx.conf` | какой конфиг nginx монтировать (`./nginx/nginx.prod.conf` для TLS, `./nginx/nginx.tunnel.conf` для Cloudflare Tunnel) |
+| `CLOUDFLARE_TUNNEL_TOKEN` | пусто | токен Named Tunnel для `compose.tunnel.yaml` |
 | `SHIELD_ENABLED` | `0` (в Compose `1`) | второй уровень щита в приложении (`shield.py`) |
 | `SHIELD_RATE_PER_MINUTE` | `120` | лимит запросов в минуту с одного IP в приложении |
 | `SHIELD_DATACENTER_FILE`, `SHIELD_TRUSTED_FILE` | `nginx/datacenter_ips.conf`, `nginx/trusted_ips.conf` | списки адресов, общие с nginx |
@@ -227,6 +228,24 @@ curl -k -A "Mozilla/5.0" --resolve example.com:443:127.0.0.1 https://example.com
 Браузер предупредит о самоподписанном сертификате: для демонстрации это нормально. Для настоящего сайта положите в `nginx/certs/` свой сертификат и ключ под теми же именами.
 
 Локальный стенд этих файлов не использует: он остаётся на HTTP с `nginx/nginx.conf` и `COOKIE_SECURE=0`.
+
+### Запуск через Cloudflare Tunnel
+
+Схема: `Браузер —(HTTPS)→ Cloudflare —(туннель)→ cloudflared —(HTTP)→ nginx:80 —(HTTP)→ FastAPI`.
+
+Внешний HTTPS и сертификаты обслуживает Cloudflare Edge; локальные TLS-сертификаты не нужны. `nginx/nginx.tunnel.conf` восстанавливает реальный IP клиента из `CF-Connecting-IP` (только от локального `cloudflared` и внутренних сетей Docker), сохраняет все правила щита, закрывает `/docs` и не делает редирект `80 → 443` (иначе возникает цикл редиректов).
+
+**Постоянный домен (Named Tunnel через Docker Compose):**
+1. Замените `example.com` в `nginx/nginx.tunnel.conf` на ваш домен.
+2. В Cloudflare Zero Trust укажите Public Hostname → Service `http://nginx:80` и сохраните `CLOUDFLARE_TUNNEL_TOKEN` в `.env`.
+3. Запустите стек:
+
+```sh
+NGINX_CONF=./nginx/nginx.tunnel.conf docker compose -f compose.yaml -f compose.tunnel.yaml up -d --build
+```
+
+**Быстрая проверка без домена (Quick Tunnel):**
+Поднимите стек с `NGINX_CONF=./nginx/nginx.tunnel.conf COOKIE_SECURE=1 docker compose up -d --build` (привязав `HOST_PORT` только локально) и выполните `cloudflared tunnel --url http://127.0.0.1:${HOST_PORT:-80}` — `*.trycloudflare.com` уже разрешён в `server_name`.
 
 ## Проверки и защита проекта
 
