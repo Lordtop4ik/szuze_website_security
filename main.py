@@ -57,11 +57,15 @@ def run_server():
 
     from webapp import create_app
 
+    # За nginx включаем PROXY_HEADERS=1: uvicorn берёт реальный IP из X-Forwarded-For.
+    # '*' безопасно только пока порт web не опубликован наружу (в compose стоит expose).
+    behind_proxy = os.environ.get('PROXY_HEADERS', '0') == '1'
     uvicorn.run(
         create_app(),
         host=os.environ.get('HOST', '127.0.0.1'),
         port=int(os.environ.get('PORT', '8000')),
-        proxy_headers=False,
+        proxy_headers=behind_proxy,
+        forwarded_allow_ips='*' if behind_proxy else None,
     )
 
 

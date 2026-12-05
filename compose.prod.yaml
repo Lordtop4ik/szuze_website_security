@@ -1,0 +1,12 @@
+# Запуск с TLS. Сертификат и ключ лежат в nginx/certs/ (fullchain.pem, privkey.pem);
+# для примера их создаёт `make cert`.
+#   NGINX_CONF=./nginx/nginx.prod.conf docker compose -f compose.yaml -f compose.prod.yaml up -d --build
+services:
+  nginx:
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx/certs:/etc/nginx/certs:ro
+  web:
+    environment:
+      COOKIE_SECURE: "1"

@@ -5,8 +5,10 @@
 .env.*
 __pycache__
 .venv
+myenv
 
 data
+logs
 .local
 .pytest_cache
 *.sqlite3*

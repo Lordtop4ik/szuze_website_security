@@ -1,4 +1,9 @@
-"""FastAPI transport; shop rules stay in shop_api, authentication in auth routes."""
+"""FastAPI transport; shop rules stay in shop_api, authentication in auth routes.
+
+Защита от ботов (лимиты по IP, таймауты, баны) вынесена в nginx.
+Здесь остаётся только то, что nginx не видит: CSRF и сессии; лимит попыток входа живёт в auth_service.
+Те же три проверки щита (IP дата-центров, User-Agent, лимит в минуту) повторяет shield.py как второй уровень.
+"""
 from contextlib import asynccontextmanager, closing
 import hashlib
 import json
@@ -17,6 +22,7 @@ from fastapi.templating import Jinja2Templates
 
 import api_docs as docs
 from auth_service import authenticate_user
+from shield import Shield, shield_options
 from shop_api import ApiError, ShopService, connect, prepare_database
 
 ROOT = Path(__file__).resolve().parent
@@ -64,11 +70,13 @@ async def read_json(request):
     return data
 
 
-def create_app(database=None, cookie_secure=None):
+def create_app(database=None, cookie_secure=None, shield=None):
     database = Path(database or os.getenv('SHOP_DB') or ROOT / 'data/shop.sqlite3').resolve()
     if database.is_relative_to((ROOT / 'site').resolve()):
         raise ValueError('SHOP_DB должен находиться вне site/')
     secure = os.getenv('COOKIE_SECURE', '0') == '1' if cookie_secure is None else cookie_secure
+    # shield: True/False или словарь параметров Shield; по умолчанию решает SHIELD_ENABLED.
+    shield = os.getenv('SHIELD_ENABLED', '0') == '1' if shield is None else shield
 
     @asynccontextmanager
     async def lifespan(app):
@@ -81,6 +89,14 @@ def create_app(database=None, cookie_secure=None):
         swagger_ui_parameters={'withCredentials': True},
         lifespan=lifespan,
     )
+
+    if shield:
+        options = shield_options(ROOT)
+        if isinstance(shield, dict):
+            options.update(shield)
+        # Поиск client_ip на каждый запрос: так его подменяют в тестах через monkeypatch.
+        app.add_middleware(Shield, client_ip=lambda request: client_ip(request), **options)
+
     templates = Jinja2Templates(directory=ROOT / 'templates')
 
     @app.middleware('http')
@@ -168,7 +184,8 @@ def create_app(database=None, cookie_secure=None):
         register = request.url.path == '/register'
         try:
             user_id = authenticate_user(
-                database, data.get('username', ''), data.get('password', ''), register=register
+                database, data.get('username', ''), data.get('password', ''),
+                register=register, ip=client_ip(request),
             )
         except ApiError as error:
             return templates.TemplateResponse(

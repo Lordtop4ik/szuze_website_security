@@ -1,0 +1,15 @@
+# Запуск за Cloudflare Tunnel (HTTPS на стороне Cloudflare -> HTTP к nginx:80 внутри Docker).
+# В панели Cloudflare Zero Trust настройте Public Hostname -> Service: http://nginx:80
+# и укажите CLOUDFLARE_TUNNEL_TOKEN в .env.
+#   NGINX_CONF=./nginx/nginx.tunnel.conf docker compose -f compose.yaml -f compose.tunnel.yaml up -d --build
+services:
+  web:
+    environment:
+      COOKIE_SECURE: "1"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?Задайте CLOUDFLARE_TUNNEL_TOKEN в .env}
+    depends_on:
+      - nginx
+    restart: unless-stopped

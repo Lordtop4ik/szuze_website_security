@@ -49,6 +49,8 @@ def prepare_database(database, catalog):
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER, csrf TEXT NOT NULL, expires REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS login_attempts (username TEXT NOT NULL, ip TEXT NOT NULL, ts REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS login_attempts_ts ON login_attempts(ts);
         """)
         conn.executemany(
             'INSERT OR IGNORE INTO products VALUES (?, ?, ?, ?, ?, ?, ?)',
