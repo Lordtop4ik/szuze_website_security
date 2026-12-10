@@ -5,11 +5,15 @@
 (локальный запуск, Compose без прокси) и чтобы его можно было проверить обычными pytest-тестами
 с подменой IP (`webapp.client_ip`) и заголовков.
 
-Порядок проверок: доверенный адрес пропускается -> дата-центр (403) -> User-Agent (403) -> лимит (429).
+Порядок проверок: доверенный адрес пропускается -> бан (403) -> дата-центр (403) -> User-Agent (403) -> лимит (429).
+
+Баны (временные и перманентные) хранятся в таблице banned_ips и целиком в памяти процесса: на запрос SQLite не читается.
+Вызвать бан из другого кода (например, из ловушек форм) можно через `app.state.ban_ip(ip, reason, ttl_seconds)`.
 """
 from bisect import bisect_right
 from collections import deque
 from collections.abc import Callable, Iterable
+from contextlib import closing
 import ipaddress
 import os
 from pathlib import Path
@@ -21,6 +25,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from shop_api import connect
+
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -31,6 +37,12 @@ BAD_UA_PATTERNS = (
     r'(sqlmap|nikto|nmap|masscan|zgrab|nuclei|dirbuster|gobuster|wfuzz|hydra|acunetix|nessus|openvas|wpscan)',
     r'(headlesschrome|phantomjs|selenium|puppeteer|playwright|webdriver)',
     r'(crawl|spider|scraper|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|bytespider|dataforseobot|blexbot|amazonbot|gptbot|ccbot|claudebot)',
+)
+
+# Схема таблицы банов совпадает с prepare_database (shop_api.py); IF NOT EXISTS делает повторное создание безвредным.
+BANNED_IPS_DDL = (
+    'CREATE TABLE IF NOT EXISTS banned_ips (ip TEXT PRIMARY KEY, reason TEXT NOT NULL, banned_until REAL)',
+    'CREATE INDEX IF NOT EXISTS banned_ips_until ON banned_ips(banned_until)',
 )
 
 WINDOW_SECONDS = 60
@@ -99,18 +111,69 @@ def shield_options(root: str | Path) -> dict[str, Any]:
 class Shield:
     """ASGI-middleware сетевого щита. `client_ip` вызывается на каждый запрос, поэтому его можно подменить в тестах."""
 
-    def __init__(self, app: ASGIApp, *, client_ip: Callable[[Request], str],
+    def __init__(self, app: ASGIApp | None, *, client_ip: Callable[[Request], str],
                  datacenter_networks: Iterable[IPNetwork] = (), trusted_networks: Iterable[IPNetwork] = (),
                  rate_per_minute: int = DEFAULT_RATE_PER_MINUTE,
                  bad_ua_patterns: Iterable[str] = BAD_UA_PATTERNS,
-                 clock: Callable[[], float] = time.monotonic) -> None:
-        """Запоминает приложение и настройки; clock можно подменить, чтобы тестировать лимит без ожидания."""
+                 clock: Callable[[], float] = time.monotonic, database: str | Path | None = None,
+                 wall_clock: Callable[[], float] = time.time) -> None:
+        """Запоминает приложение и настройки.
+
+        clock отсчитывает окно лимита, wall_clock задаёт срок банов (он хранится в SQLite, поэтому нужен календарный
+        отсчёт); оба можно подменить, чтобы тестировать лимит и срок бана без ожидания. Без database баны живут
+        только в памяти. Активные баны подгружает load_bans() при старте приложения.
+        """
         self.app, self.client_ip = app, client_ip
         self.datacenter, self.trusted = NetworkSet(datacenter_networks), NetworkSet(trusted_networks)
         self.rate, self.clock = rate_per_minute, clock
         self.bad_ua = [re.compile(pattern, re.IGNORECASE) for pattern in bad_ua_patterns]
         self.hits: dict[str, deque[float]] = {}
         self.calls = 0
+        self.database, self.wall_clock = database, wall_clock
+        self.bans: dict[str, float | None] = {}   # адрес -> конец бана (epoch) или None для перманентного
+
+    def load_bans(self) -> None:
+        """Загружает активные баны из SQLite в память; просроченные удаляет из таблицы и не учитывает."""
+        self.bans = {}
+        if self.database is None:
+            return
+        with closing(connect(self.database)) as conn, conn:
+            for statement in BANNED_IPS_DDL:
+                conn.execute(statement)
+            conn.execute('DELETE FROM banned_ips WHERE banned_until IS NOT NULL AND banned_until <= ?',
+                         (self.wall_clock(),))
+            rows = conn.execute('SELECT ip, banned_until FROM banned_ips').fetchall()
+        self.bans = {row['ip']: row['banned_until'] for row in rows}
+
+    @staticmethod
+    def ban_key(ip: str) -> str:
+        """Приводит адрес к каноническому виду, в котором он хранится в банах (IPv4-в-IPv6 становится IPv4)."""
+        address = parse_address(ip)
+        return str(address) if address is not None else ip
+
+    def ban_ip(self, ip: str, reason: str, ttl_seconds: float | None = None) -> None:
+        """Банит адрес: ttl_seconds=None навсегда, число секунд на это время.
+
+        Пишет в SQLite (INSERT OR REPLACE, повторный бан заменяет прежний) и сразу обновляет память.
+        """
+        key = self.ban_key(ip)
+        until = None if ttl_seconds is None else self.wall_clock() + ttl_seconds
+        if self.database is not None:
+            with closing(connect(self.database)) as conn, conn:
+                conn.execute('INSERT OR REPLACE INTO banned_ips (ip, reason, banned_until) VALUES (?, ?, ?)',
+                             (key, reason, until))
+        self.bans[key] = until
+
+    def is_banned(self, ip: str) -> bool:
+        """Проверяет бан только по памяти (O(1), без SQLite); просроченный бан убирает из памяти."""
+        key = self.ban_key(ip)
+        if key not in self.bans:
+            return False
+        until = self.bans[key]
+        if until is None or until > self.wall_clock():
+            return True
+        self.bans.pop(key, None)   # строку в таблице удалит следующая загрузка
+        return False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Пропускает запрос дальше или отвечает 403/429; не HTTP-запросы (websocket, lifespan) не трогает."""
@@ -129,6 +192,8 @@ class Shield:
         address = parse_address(ip)
         if address is not None and address in self.trusted:
             return None
+        if self.is_banned(ip):
+            return 403, 'Доступ запрещён: адрес заблокирован.'
         if address is not None and address in self.datacenter:
             return 403, 'Доступ запрещён: адрес дата-центра.'
         if not user_agent or any(pattern.search(user_agent) for pattern in self.bad_ua):

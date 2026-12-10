@@ -19,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.types import ASGIApp
 
 import api_docs as docs
 from auth_service import authenticate_user
@@ -81,6 +82,9 @@ def create_app(database=None, cookie_secure=None, shield=None):
     @asynccontextmanager
     async def lifespan(app):
         prepare_database(database, ROOT / 'site/catalog.js')
+        guard = getattr(app.state, 'shield', None)
+        if guard is not None:
+            guard.load_bans()
         yield
 
     app = FastAPI(
@@ -95,7 +99,17 @@ def create_app(database=None, cookie_secure=None, shield=None):
         if isinstance(shield, dict):
             options.update(shield)
         # Поиск client_ip на каждый запрос: так его подменяют в тестах через monkeypatch.
-        app.add_middleware(Shield, client_ip=lambda request: client_ip(request), **options)
+        guard = Shield(None, client_ip=lambda request: client_ip(request), database=database, **options)
+        # Экземпляр и колбэк бана доступны другим модулям (ловушкам форм): app.state.ban_ip(ip, reason, ttl_seconds).
+        app.state.shield = guard
+        app.state.ban_ip = guard.ban_ip
+
+        def attach(app: ASGIApp) -> Shield:
+            """Подключает щит к приложению; заранее созданный экземпляр остаётся доступным через app.state."""
+            guard.app = app
+            return guard
+
+        app.add_middleware(attach)
 
     templates = Jinja2Templates(directory=ROOT / 'templates')
 
