@@ -1,3 +1,7 @@
+"""Интеграционные тесты запущенного процесса Uvicorn: ресурсы, MIME-типы и изоляция файлов."""
+from pathlib import Path
+
+import httpx
 import pytest
 
 
@@ -10,14 +14,16 @@ import pytest
     ('/assets/shop.svg', 'image/svg+xml'),
     ('/products.json', 'application/json'),
 ])
-def test_live_resource(live_client, path, content_type):
+def test_live_resource(live_client: httpx.Client, path: str, content_type: str) -> None:
+    """Публичные страницы и ресурсы отдаются со статусом 200 и корректным Content-Type."""
     response = live_client.get(path)
     assert response.status_code == 200
     assert content_type in response.headers['Content-Type']
     assert response.content
 
 
-def test_registration_page_contains_password_field(live_client):
+def test_registration_page_contains_password_field(live_client: httpx.Client) -> None:
+    """Страница регистрации содержит HTML-поле пароля."""
     assert 'name="password"' in live_client.get('/register').text
 
 
@@ -26,11 +32,13 @@ def test_registration_page_contains_password_field(live_client):
     '/NuGet.Config', '/main.py', '/auth_service.py', '/api_docs.py', '/data/shop.sqlite3',
     '/shield.py'
 ])
-def test_live_server_does_not_expose_private_files(live_client, path):
+def test_live_server_does_not_expose_private_files(live_client: httpx.Client, path: str) -> None:
+    """Исходники сервера, БД и несуществующие пути не отдаются наружу (404)."""
     assert live_client.get(path).status_code == 404
 
 
-def test_live_server_serves_updated_file(live_client, live_project):
+def test_live_server_serves_updated_file(live_client: httpx.Client, live_project: Path) -> None:
+    """Обновление статического файла в site/ сразу отражается в ответах сервера."""
     path = live_project / 'site/version.txt'
     path.write_bytes(b'old')
 
