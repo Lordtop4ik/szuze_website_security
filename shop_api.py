@@ -33,6 +33,8 @@ def prepare_database(database, catalog):
     for product in products:
         product['stock'] = 5 + randbelow(16)
     with closing(connect(database)) as conn, conn:
+        # WAL: запись не блокирует чтение при одновременных запросах; режим хранится в файле базы.
+        conn.execute('PRAGMA journal_mode=WAL')
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS products (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, price INTEGER NOT NULL CHECK(price > 0),
