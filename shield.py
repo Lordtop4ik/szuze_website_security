@@ -7,7 +7,8 @@
 
 Порядок проверок: доверенный адрес пропускается -> бан (403) -> дата-центр (403) -> User-Agent (403) -> лимит (429).
 
-Баны (временные и перманентные) хранятся в таблице banned_ips и целиком в памяти процесса: на запрос SQLite не читается.
+Баны (временные и перманентные) хранятся в таблице banned_ips (её создаёт prepare_database в shop_api.py)
+и целиком в памяти процесса: на запрос SQLite не читается.
 Вызвать бан из другого кода (например, из ловушек форм) можно через `app.state.ban_ip(ip, reason, ttl_seconds)`.
 """
 from bisect import bisect_right
@@ -37,12 +38,6 @@ BAD_UA_PATTERNS = (
     r'(sqlmap|nikto|nmap|masscan|zgrab|nuclei|dirbuster|gobuster|wfuzz|hydra|acunetix|nessus|openvas|wpscan)',
     r'(headlesschrome|phantomjs|selenium|puppeteer|playwright|webdriver)',
     r'(crawl|spider|scraper|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|bytespider|dataforseobot|blexbot|amazonbot|gptbot|ccbot|claudebot)',
-)
-
-# Схема таблицы банов совпадает с prepare_database (shop_api.py); IF NOT EXISTS делает повторное создание безвредным.
-BANNED_IPS_DDL = (
-    'CREATE TABLE IF NOT EXISTS banned_ips (ip TEXT PRIMARY KEY, reason TEXT NOT NULL, banned_until REAL)',
-    'CREATE INDEX IF NOT EXISTS banned_ips_until ON banned_ips(banned_until)',
 )
 
 WINDOW_SECONDS = 60
@@ -97,6 +92,11 @@ def parse_address(value: str) -> IPAddress | None:
     return address
 
 
+def canonical_ip(address: IPAddress | None, raw: str) -> str:
+    """Возвращает ключ адреса для банов: разобранный адрес в каноническом виде, а если это не адрес, строку как есть."""
+    return str(address) if address is not None else raw
+
+
 def shield_options(root: str | Path) -> dict[str, Any]:
     """Собирает настройки щита из окружения; файлы со списками лежат в nginx/ и общие с nginx."""
     return {
@@ -133,13 +133,14 @@ class Shield:
         self.bans: dict[str, float | None] = {}   # адрес -> конец бана (epoch) или None для перманентного
 
     def load_bans(self) -> None:
-        """Загружает активные баны из SQLite в память; просроченные удаляет из таблицы и не учитывает."""
+        """Загружает активные баны из SQLite в память; просроченные удаляет из таблицы и не учитывает.
+
+        Таблицу banned_ips создаёт prepare_database, поэтому метод вызывается после неё (в lifespan приложения).
+        """
         self.bans = {}
         if self.database is None:
             return
         with closing(connect(self.database)) as conn, conn:
-            for statement in BANNED_IPS_DDL:
-                conn.execute(statement)
             conn.execute('DELETE FROM banned_ips WHERE banned_until IS NOT NULL AND banned_until <= ?',
                          (self.wall_clock(),))
             rows = conn.execute('SELECT ip, banned_until FROM banned_ips').fetchall()
@@ -148,8 +149,7 @@ class Shield:
     @staticmethod
     def ban_key(ip: str) -> str:
         """Приводит адрес к каноническому виду, в котором он хранится в банах (IPv4-в-IPv6 становится IPv4)."""
-        address = parse_address(ip)
-        return str(address) if address is not None else ip
+        return canonical_ip(parse_address(ip), ip)
 
     def ban_ip(self, ip: str, reason: str, ttl_seconds: float | None = None) -> None:
         """Банит адрес: ttl_seconds=None навсегда, число секунд на это время.
@@ -164,9 +164,11 @@ class Shield:
                              (key, reason, until))
         self.bans[key] = until
 
-    def is_banned(self, ip: str) -> bool:
-        """Проверяет бан только по памяти (O(1), без SQLite); просроченный бан убирает из памяти."""
-        key = self.ban_key(ip)
+    def is_banned(self, key: str) -> bool:
+        """Проверяет бан по ключу адреса (canonical_ip) только по памяти: O(1), без SQLite.
+
+        Просроченный бан убирается из памяти.
+        """
         if key not in self.bans:
             return False
         until = self.bans[key]
@@ -192,7 +194,7 @@ class Shield:
         address = parse_address(ip)
         if address is not None and address in self.trusted:
             return None
-        if self.is_banned(ip):
+        if self.is_banned(canonical_ip(address, ip)):
             return 403, 'Доступ запрещён: адрес заблокирован.'
         if address is not None and address in self.datacenter:
             return 403, 'Доступ запрещён: адрес дата-центра.'

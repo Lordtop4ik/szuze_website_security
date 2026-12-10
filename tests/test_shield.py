@@ -286,3 +286,12 @@ def test_ban_check_does_not_read_sqlite(make_client: Callable[..., TestClient],
     assert client.get('/api/products').status_code == 403
     set_ip(monkeypatch, '203.0.113.66')
     assert client.get('/api/products').status_code == 200
+
+
+def test_ban_callback_is_safe_when_shield_is_disabled(plain_client: TestClient) -> None:
+    """Колбэк бана есть и при выключенном щите: ловушки форм вызывают его без проверок, ничего не ломается."""
+    state = plain_client.app.state
+    assert state.shield is None
+    assert state.ban_ip('203.0.113.80', 'тест') is None
+    assert state.ban_ip('203.0.113.80', 'тест', 60.0) is None
+    assert plain_client.get('/api/products').status_code == 200

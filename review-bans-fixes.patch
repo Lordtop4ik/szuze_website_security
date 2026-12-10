@@ -1,0 +1,160 @@
+diff --git a/nginx/logrotate.conf b/nginx/logrotate.conf
+index 17cb60e..242eea0 100644
+--- a/nginx/logrotate.conf
++++ b/nginx/logrotate.conf
+@@ -1,7 +1,6 @@
+ # Ротация журналов nginx этого проекта. Ставится командой: make logrotate-install
+ # (она подставляет путь к logs/ вместо __LOGS__ и кладёт файл в /etc/logrotate.d/shop-nginx).
+-# copytruncate: nginx продолжает писать в тот же файл, перезапуск контейнера не нужен;
+-# fail2ban читает logs/access.log и ротацию переживает.
++# copytruncate: nginx продолжает писать в тот же файл, перезапуск контейнера не нужен.
+ # Если logrotate жалуется на права на каталог, добавьте строку: su <пользователь> <группа>
+ __LOGS__/*.log {
+     daily
+diff --git a/nginx/shield.conf b/nginx/shield.conf
+index 3375983..1ddbb70 100644
+--- a/nginx/shield.conf
++++ b/nginx/shield.conf
+@@ -34,7 +34,7 @@ map "$trusted_ip:$datacenter_ip:$bad_ua" $block_reason {
+     "0:0:1" "user-agent";
+ }
+ 
+-# Журнал: combined + причина блокировки. Регулярное выражение fail2ban для 429 остаётся рабочим.
++# Журнал: combined + причина блокировки.
+ log_format shop '$remote_addr - $remote_user [$time_local] "$request" '
+                 '$status $body_bytes_sent "$http_referer" "$http_user_agent" '
+                 'reason=$block_reason';
+diff --git a/shield.py b/shield.py
+index 8b4aa6e..69986a0 100644
+--- a/shield.py
++++ b/shield.py
+@@ -7,7 +7,8 @@
+ 
+ Порядок проверок: доверенный адрес пропускается -> бан (403) -> дата-центр (403) -> User-Agent (403) -> лимит (429).
+ 
+-Баны (временные и перманентные) хранятся в таблице banned_ips и целиком в памяти процесса: на запрос SQLite не читается.
++Баны (временные и перманентные) хранятся в таблице banned_ips (её создаёт prepare_database в shop_api.py)
++и целиком в памяти процесса: на запрос SQLite не читается.
+ Вызвать бан из другого кода (например, из ловушек форм) можно через `app.state.ban_ip(ip, reason, ttl_seconds)`.
+ """
+ from bisect import bisect_right
+@@ -39,12 +40,6 @@ BAD_UA_PATTERNS = (
+     r'(crawl|spider|scraper|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|bytespider|dataforseobot|blexbot|amazonbot|gptbot|ccbot|claudebot)',
+ )
+ 
+-# Схема таблицы банов совпадает с prepare_database (shop_api.py); IF NOT EXISTS делает повторное создание безвредным.
+-BANNED_IPS_DDL = (
+-    'CREATE TABLE IF NOT EXISTS banned_ips (ip TEXT PRIMARY KEY, reason TEXT NOT NULL, banned_until REAL)',
+-    'CREATE INDEX IF NOT EXISTS banned_ips_until ON banned_ips(banned_until)',
+-)
+-
+ WINDOW_SECONDS = 60
+ DEFAULT_RATE_PER_MINUTE = 120
+ 
+@@ -97,6 +92,11 @@ def parse_address(value: str) -> IPAddress | None:
+     return address
+ 
+ 
++def canonical_ip(address: IPAddress | None, raw: str) -> str:
++    """Возвращает ключ адреса для банов: разобранный адрес в каноническом виде, а если это не адрес, строку как есть."""
++    return str(address) if address is not None else raw
++
++
+ def shield_options(root: str | Path) -> dict[str, Any]:
+     """Собирает настройки щита из окружения; файлы со списками лежат в nginx/ и общие с nginx."""
+     return {
+@@ -133,13 +133,14 @@ class Shield:
+         self.bans: dict[str, float | None] = {}   # адрес -> конец бана (epoch) или None для перманентного
+ 
+     def load_bans(self) -> None:
+-        """Загружает активные баны из SQLite в память; просроченные удаляет из таблицы и не учитывает."""
++        """Загружает активные баны из SQLite в память; просроченные удаляет из таблицы и не учитывает.
++
++        Таблицу banned_ips создаёт prepare_database, поэтому метод вызывается после неё (в lifespan приложения).
++        """
+         self.bans = {}
+         if self.database is None:
+             return
+         with closing(connect(self.database)) as conn, conn:
+-            for statement in BANNED_IPS_DDL:
+-                conn.execute(statement)
+             conn.execute('DELETE FROM banned_ips WHERE banned_until IS NOT NULL AND banned_until <= ?',
+                          (self.wall_clock(),))
+             rows = conn.execute('SELECT ip, banned_until FROM banned_ips').fetchall()
+@@ -148,8 +149,7 @@ class Shield:
+     @staticmethod
+     def ban_key(ip: str) -> str:
+         """Приводит адрес к каноническому виду, в котором он хранится в банах (IPv4-в-IPv6 становится IPv4)."""
+-        address = parse_address(ip)
+-        return str(address) if address is not None else ip
++        return canonical_ip(parse_address(ip), ip)
+ 
+     def ban_ip(self, ip: str, reason: str, ttl_seconds: float | None = None) -> None:
+         """Банит адрес: ttl_seconds=None навсегда, число секунд на это время.
+@@ -164,9 +164,11 @@ class Shield:
+                              (key, reason, until))
+         self.bans[key] = until
+ 
+-    def is_banned(self, ip: str) -> bool:
+-        """Проверяет бан только по памяти (O(1), без SQLite); просроченный бан убирает из памяти."""
+-        key = self.ban_key(ip)
++    def is_banned(self, key: str) -> bool:
++        """Проверяет бан по ключу адреса (canonical_ip) только по памяти: O(1), без SQLite.
++
++        Просроченный бан убирается из памяти.
++        """
+         if key not in self.bans:
+             return False
+         until = self.bans[key]
+@@ -192,7 +194,7 @@ class Shield:
+         address = parse_address(ip)
+         if address is not None and address in self.trusted:
+             return None
+-        if self.is_banned(ip):
++        if self.is_banned(canonical_ip(address, ip)):
+             return 403, 'Доступ запрещён: адрес заблокирован.'
+         if address is not None and address in self.datacenter:
+             return 403, 'Доступ запрещён: адрес дата-центра.'
+diff --git a/tests/test_shield.py b/tests/test_shield.py
+index db44f9c..1d83f77 100644
+--- a/tests/test_shield.py
++++ b/tests/test_shield.py
+@@ -286,3 +286,12 @@ def test_ban_check_does_not_read_sqlite(make_client: Callable[..., TestClient],
+     assert client.get('/api/products').status_code == 403
+     set_ip(monkeypatch, '203.0.113.66')
+     assert client.get('/api/products').status_code == 200
++
++
++def test_ban_callback_is_safe_when_shield_is_disabled(plain_client: TestClient) -> None:
++    """Колбэк бана есть и при выключенном щите: ловушки форм вызывают его без проверок, ничего не ломается."""
++    state = plain_client.app.state
++    assert state.shield is None
++    assert state.ban_ip('203.0.113.80', 'тест') is None
++    assert state.ban_ip('203.0.113.80', 'тест', 60.0) is None
++    assert plain_client.get('/api/products').status_code == 200
+diff --git a/webapp.py b/webapp.py
+index b59e7bf..457a880 100644
+--- a/webapp.py
++++ b/webapp.py
+@@ -34,6 +34,10 @@ def client_ip(request):
+     return request.client.host if request.client else ''
+ 
+ 
++def noop_ban(ip: str, reason: str, ttl_seconds: float | None = None) -> None:
++    """Заглушка бана при отключённом сетевом щите: ничего не делает, чтобы ловушки форм вызывали бан без проверок."""
++
++
+ async def read_body(request):
+     body = bytearray()
+     async for chunk in request.stream():
+@@ -94,6 +98,10 @@ def create_app(database=None, cookie_secure=None, shield=None):
+         lifespan=lifespan,
+     )
+ 
++    # Колбэк бана есть всегда; при включённом щите ниже он заменяется настоящим.
++    app.state.shield = None
++    app.state.ban_ip = noop_ban
++
+     if shield:
+         options = shield_options(ROOT)
+         if isinstance(shield, dict):

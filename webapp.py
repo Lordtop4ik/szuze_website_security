@@ -36,6 +36,8 @@ def client_ip(request: Request) -> str:
     """Возвращает IP-адрес клиента из объекта запроса (точка подмены в тестах через monkeypatch)."""
     return request.client.host if request.client else ''
 
+def noop_ban(ip: str, reason: str, ttl_seconds: float | None = None) -> None:
+    """Заглушка бана при отключённом сетевом щите: ничего не делает, чтобы ловушки форм вызывали бан без проверок."""
 
 async def read_body(request: Request) -> bytearray:
     """Считывает тело HTTP-запроса с жёстким ограничением MAX_BODY_BYTES (иначе ApiError 413)."""
@@ -106,6 +108,10 @@ def create_app(
         swagger_ui_parameters={'withCredentials': True},
         lifespan=lifespan,
     )
+
+    # Колбэк бана есть всегда; при включённом щите ниже он заменяется настоящим.
+    app.state.shield = None
+    app.state.ban_ip = noop_ban
 
     if shield:
         options = shield_options(ROOT)
