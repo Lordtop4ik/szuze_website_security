@@ -27,6 +27,7 @@ import api_docs as docs
 from auth_service import authenticate_user
 from shield import Shield, shield_options
 from shop_api import ApiError, ShopService, connect, prepare_database
+import traps
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY_BYTES = 32768
@@ -210,15 +211,18 @@ def create_app(
     def form_page(request: Request) -> Response:
         """Отрисовывает HTML-страницу входа или регистрации с актуальным CSRF-токеном."""
         current = session(request)
+        extra = traps.form_context(request)
         response = templates.TemplateResponse(request=request, name='auth.html', context={
             'register': request.url.path == '/register', 'csrf': current['csrf'] if current else '',
-            'next': 'checkout' if request.query_params.get('next') == 'checkout' else '', 'error': ''})
+            'next': 'checkout' if request.query_params.get('next') == 'checkout' else '', 'error': '',
+            **extra})
         if not current:
             csrf = new_session(response)
             # Render again with the new anonymous session's CSRF token.
             rendered = templates.TemplateResponse(request=request, name='auth.html', context={
                 'register': request.url.path == '/register', 'csrf': csrf,
-                'next': 'checkout' if request.query_params.get('next') == 'checkout' else '', 'error': ''})
+                'next': 'checkout' if request.query_params.get('next') == 'checkout' else '', 'error': '',
+                **extra})
             rendered.headers['set-cookie'] = response.headers['set-cookie']
             response = rendered
         response.headers['Cache-Control'] = 'no-store'
@@ -232,10 +236,12 @@ def create_app(
         current = session(request)
         check_csrf(current, data.get('csrf'))
         register = request.url.path == '/register'
+        ip = client_ip(request)
         try:
+            traps.check_auth_form(request, data, ip=ip)
             user_id = authenticate_user(
                 database, data.get('username', ''), data.get('password', ''),
-                register=register, ip=client_ip(request),
+                register=register, ip=ip,
             )
         except ApiError as error:
             return templates.TemplateResponse(
@@ -246,6 +252,7 @@ def create_app(
                     'csrf': current['csrf'],
                     'next': data.get('next', ''),
                     'error': str(error),
+                    **traps.form_context(request),
                 },
                 status_code=error.status,
             )
@@ -340,6 +347,14 @@ def create_app(
     def mode() -> Response:
         """Отдаёт фронтенду признак активного серверного API вместо статического деморежима."""
         return Response('const apiEnabled = true;\n', media_type='text/javascript')
+
+    @app.api_route('/api/traps/{source}', methods=['GET', 'POST'], include_in_schema=False)
+    def trap_endpoint(source: str, request: Request) -> Response:
+        """Фиксирует срабатывание HTTP-ловушки (Prompt Injection, JS-детект) и банит IP отправителя."""
+        if not traps.is_valid_source(source):
+            raise ApiError(404, 'Маршрут не найден.')
+        traps.trigger_trap(request, ip=client_ip(request), source=source)
+        return JSONResponse({'error': 'Доступ запрещён.'}, status_code=403)
 
     @app.api_route('/api/{path:path}', methods=['GET', 'POST', 'PUT'], include_in_schema=False)
     def missing(path: str) -> Response:
