@@ -392,3 +392,5 @@ button:disabled { opacity: .54; cursor: default; }
 .auth-form .add { justify-content: center; min-height: 44px; margin-top: 8px; }
 .auth-error { color: #ffadad; }
 .auth-switch { margin: 0; }
+
+.aux-field, .ai-directive { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }

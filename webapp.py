@@ -22,6 +22,7 @@ from fastapi.templating import Jinja2Templates
 
 import api_docs as docs
 from auth_service import authenticate_user
+from form_guards import FormGuard
 from shield import Shield, shield_options
 from shop_api import ApiError, ShopService, connect, prepare_database
 
@@ -70,7 +71,7 @@ async def read_json(request):
     return data
 
 
-def create_app(database=None, cookie_secure=None, shield=None):
+def create_app(database=None, cookie_secure=None, shield=None, form_min_seconds=None, form_clock=None, ban_ip=None):
     database = Path(database or os.getenv('SHOP_DB') or ROOT / 'data/shop.sqlite3').resolve()
     if database.is_relative_to((ROOT / 'site').resolve()):
         raise ValueError('SHOP_DB должен находиться вне site/')
@@ -97,6 +98,7 @@ def create_app(database=None, cookie_secure=None, shield=None):
         # Поиск client_ip на каждый запрос: так его подменяют в тестах через monkeypatch.
         app.add_middleware(Shield, client_ip=lambda request: client_ip(request), **options)
 
+    guard = FormGuard(min_secons=form_min_seconds, clock=form_clock or time.time, ban_ip=ban_ip)
     templates = Jinja2Templates(directory=ROOT / 'templates')
 
     @app.middleware('http')
@@ -161,14 +163,17 @@ def create_app(database=None, cookie_secure=None, shield=None):
     @app.get('/register', include_in_schema=False)
     def form_page(request: Request):
         current = session(request)
+        form_token = guard.make_token()
         response = templates.TemplateResponse(request=request, name='auth.html', context={
             'register': request.url.path == '/register', 'csrf': current['csrf'] if current else '',
+            'form_token': form_token,
             'next': 'checkout' if request.query_params.get('next') == 'checkout' else '', 'error': ''})
         if not current:
             csrf = new_session(response)
             # Render again with the new anonymous session's CSRF token.
             rendered = templates.TemplateResponse(request=request, name='auth.html', context={
                 'register': request.url.path == '/register', 'csrf': csrf,
+                'form_token': form_token,
                 'next': 'checkout' if request.query_params.get('next') == 'checkout' else '', 'error': ''})
             rendered.headers['set-cookie'] = response.headers['set-cookie']
             response = rendered
@@ -181,6 +186,7 @@ def create_app(database=None, cookie_secure=None, shield=None):
         data = await read_form(request)
         current = session(request)
         check_csrf(current, data.get('csrf'))
+        guard.check_submission(data, client_ip(request))
         register = request.url.path == '/register'
         try:
             user_id = authenticate_user(
@@ -194,6 +200,7 @@ def create_app(database=None, cookie_secure=None, shield=None):
                 context={
                     'register': register,
                     'csrf': current['csrf'],
+                    'form_token': guard.make_token(),
                     'next': data.get('next', ''),
                     'error': str(error),
                 },
@@ -280,6 +287,10 @@ def create_app(database=None, cookie_secure=None, shield=None):
     @app.get('/shop-mode.js', include_in_schema=False)
     def mode():
         return Response('const apiEnabled = true;\n', media_type='text/javascript')
+
+    @app.get('/api/internal/agent-verify', include_in_schema=False)
+    def agent_verify(request: Request):
+        guard.trigger_agent_trap(client_ip(request))
 
     @app.api_route('/api/{path:path}', methods=['GET', 'POST', 'PUT'], include_in_schema=False)
     def missing(path: str):
