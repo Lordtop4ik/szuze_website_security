@@ -241,7 +241,7 @@ function renderProduct() {
   $("#detail-category").textContent = product.category;
   $("#detail-description").textContent = product.description;
   $("#detail-stock").textContent = `Остаток: ${product.stock} шт.`;
-  $("#detail-price").textContent = money(product.price * 100);
+  renderPrice($("#detail-price"), money(product.price * 100));
   $("#detail-actions").dataset.product = product.id;
   bindFavorite($("#detail-favorite"), product, true);
   const img = $("#gallery-image");
@@ -336,7 +336,7 @@ function renderCatalog(items) {
     title.textContent = name;
     title.href = url;
     card.querySelector("p").textContent = description;
-    card.querySelector(".price").textContent = money(price * 100);
+    renderPrice(card.querySelector(".price"), money(price * 100));
     const group = card.querySelector(".buy-controls");
     group.dataset.product = id;
     renderBuyControls(group);

@@ -25,6 +25,7 @@ from starlette.types import ASGIApp
 
 import api_docs as docs
 from auth_service import authenticate_user
+from form_guards import FormGuard
 from shield import Shield, shield_options
 from shop_api import ApiError, ShopService, connect, prepare_database
 import traps
@@ -85,6 +86,8 @@ def create_app(
     database: str | Path | None = None,
     cookie_secure: bool | None = None,
     shield: bool | dict[str, Any] | None = None,
+    form_min_seconds: float | None = None,
+    form_clock: Callable[[], float] | None = None,
 ) -> FastAPI:
     """Собирает и настраивает экземпляр FastAPI-приложения магазина."""
     database = Path(database or os.getenv('SHOP_DB') or ROOT / 'data/shop.sqlite3').resolve()
@@ -113,6 +116,7 @@ def create_app(
     # Колбэк бана есть всегда; при включённом щите ниже он заменяется настоящим.
     app.state.shield = None
     app.state.ban_ip = noop_ban
+    app.state.form_guard = FormGuard(min_seconds=form_min_seconds, clock=form_clock or time.time)
 
     if shield:
         options = shield_options(ROOT)
@@ -235,8 +239,8 @@ def create_app(
         data = await read_form(request)
         current = session(request)
         check_csrf(current, data.get('csrf'))
-        register = request.url.path == '/register'
         ip = client_ip(request)
+        register = request.url.path == '/register'
         try:
             traps.check_auth_form(request, data, ip=ip)
             user_id = authenticate_user(
@@ -347,6 +351,12 @@ def create_app(
     def mode() -> Response:
         """Отдаёт фронтенду признак активного серверного API вместо статического деморежима."""
         return Response('const apiEnabled = true;\n', media_type='text/javascript')
+
+    @app.get('/api/internal/agent-verify', include_in_schema=False)
+    def agent_verify(request: Request) -> JSONResponse:
+        """Ловушка Prompt Injection с главной страницы -> 403 + бан IP."""
+        traps.trigger_trap(request, ip=client_ip(request), source='agent_verify')
+        return JSONResponse({'error': 'Доступ запрещён.'}, status_code=403)
 
     @app.api_route('/api/traps/{source}', methods=['GET', 'POST'], include_in_schema=False)
     def trap_endpoint(source: str, request: Request) -> Response:

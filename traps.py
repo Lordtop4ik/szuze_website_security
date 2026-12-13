@@ -12,8 +12,14 @@ from typing import Any
 
 from fastapi import Request
 
+from form_guards import FormGuard
+
 DEFAULT_TRAP_BAN_TTL: float = 3600.0
 SOURCE_PATTERN = re.compile(r'[a-z0-9_-]{1,32}')
+
+def get_guard(request: Request) -> FormGuard:
+    """Возвращает FormGuard приложения, созданный в create_app()."""
+    return request.app.state.form_guard
 
 
 def is_valid_source(source: str) -> bool:
@@ -38,14 +44,16 @@ def form_context(request: Request) -> dict[str, Any]:
     Используется при отрисовке `GET /login` и `GET /register` (например, чтобы передать
     метку времени выдачи формы для бонусной проверки скорости заполнения).
     """
-    return {}
+    return {'form_token': get_guard(request).make_token()}
 
 
 def check_auth_form(request: Request, form_data: Mapping[str, str], *, ip: str) -> None:
     """Проверяет отправленную форму входа или регистрации на срабатывание ловушек.
 
-    Вызывается в `webapp.py` сразу после чтения формы и проверки CSRF, до `authenticate_user()`.
-    При срабатывании ловушки следует вызвать `trigger_trap(request, ip=ip, source=...)`
-    и поднять `ApiError(403, 'Доступ запрещён.')`.
+    Вызывается в `webapp.py` после чтения формы и проверки CSRF, до `authenticate_user()`.
+    При срабатывании поднимает ApiError 403; honeypot дополнительно банит отправителя.
     """
-    return None
+    get_guard(request).check_submission(
+        form_data, ip,
+        on_ban=lambda bad_ip, source: trigger_trap(request, ip=bad_ip, source=source),
+    )
