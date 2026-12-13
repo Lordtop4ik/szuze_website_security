@@ -17,11 +17,10 @@ from form_guards import FormGuard
 DEFAULT_TRAP_BAN_TTL: float = 3600.0
 SOURCE_PATTERN = re.compile(r'[a-z0-9_-]{1,32}')
 
-_default_guard = FormGuard()
-
 def get_guard(request: Request) -> FormGuard:
-    """Возвращает FormGuard из app.state (если настроен в тестах) или экземпляр по умолчанию."""
-    return getattr(request.app.state, 'form_guard', _default_guard)
+    """Возвращает FormGuard приложения, созданный в create_app()."""
+    return request.app.state.form_guard
+
 
 def is_valid_source(source: str) -> bool:
     """Проверяет формат идентификатора ловушки для маршрута `/api/traps/{source}`."""
@@ -49,6 +48,12 @@ def form_context(request: Request) -> dict[str, Any]:
 
 
 def check_auth_form(request: Request, form_data: Mapping[str, str], *, ip: str) -> None:
-    guard = get_guard(request)
-    guard.ban_ip = lambda bad_ip: trigger_trap(request, ip=bad_ip, source='form_trap')
-    guard.check_submission(dict(form_data), ip)
+    """Проверяет отправленную форму входа или регистрации на срабатывание ловушек.
+
+    Вызывается в `webapp.py` после чтения формы и проверки CSRF, до `authenticate_user()`.
+    При срабатывании поднимает ApiError 403; honeypot дополнительно банит отправителя.
+    """
+    get_guard(request).check_submission(
+        form_data, ip,
+        on_ban=lambda bad_ip, source: trigger_trap(request, ip=bad_ip, source=source),
+    )

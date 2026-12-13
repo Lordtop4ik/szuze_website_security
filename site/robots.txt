@@ -1,0 +1,4 @@
+# Ловушка: честные роботы этот адрес не открывают, а нарушители получают бан.
+User-agent: *
+Disallow: /api/traps/
+Disallow: /api/internal/

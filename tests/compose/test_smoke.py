@@ -4,8 +4,11 @@
 для тестового стека: они создают аккаунт и заказ.
 """
 from collections.abc import Callable, Iterator
+import os
+import re
 import secrets
 import subprocess
+import time
 from typing import Any
 
 import httpx
@@ -32,8 +35,12 @@ def account(site: httpx.Client) -> dict[str, Any]:
     """Регистрирует нового пользователя и возвращает ответ /api/auth/me (пользователь и CSRF-токен)."""
     csrf = site.get('/api/auth/me').json()['csrf']
     username = 'smoke_' + secrets.token_hex(6)
+    form_token = re.search(r'name="form_token" value="([^"]+)"', site.get('/register').text).group(1)
+    # Стенд отклоняет слишком быструю отправку формы (FORM_MIN_SECONDS).
+    time.sleep(float(os.environ.get('FORM_MIN_SECONDS') or 2) + 0.2)
     response = site.post('/register', data={
         'username': username, 'password': secrets.token_urlsafe(20), 'csrf': csrf,
+        'form_token': form_token,
     })
     assert response.status_code == 303, response.text
     identity = site.get('/api/auth/me').json()

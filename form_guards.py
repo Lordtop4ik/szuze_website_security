@@ -1,6 +1,6 @@
 """Третий уровень сетевого щита в приложении: CSS honeypot, prompt injection, HMAC-timing, headless"""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 import hashlib
 import hmac
 import json
@@ -12,70 +12,81 @@ from shop_api import ApiError
 
 DEFAULT_FORM_MIN_SECONDS = 0.0
 AI_TRAP_MARKER = 'AI-AGENT-CHECK'
+BLOCKED_MESSAGE = 'Доступ запрещён.'
+
+BanCallback = Callable[[str, str], None]
+
 
 class FormGuard:
+    """Проверки форм входа и регистрации. Экземпляр не хранит состояние конкретных запросов."""
+
     def __init__(self, *, secret: bytes | None = None,
                  min_seconds: float | None = None,
-                 clock: Callable[[], float] = time.time,
-                 ban_ip: Callable[[str], None] | None = None) -> None:
+                 clock: Callable[[], float] = time.time) -> None:
+        """Настраивает ключ подписи, минимальное время заполнения (0 выключает проверку) и часы."""
         self.secret = secret or os.getenv('FORM_SECRET', '').encode() or secrets.token_bytes(32)
         if min_seconds is None:
-            min_seconds = float(os.getenv('FORM_MIN_SECONDS', DEFAULT_FORM_MIN_SECONDS))
+            min_seconds = float(os.getenv('FORM_MIN_SECONDS') or DEFAULT_FORM_MIN_SECONDS)
         self.min_seconds = min_seconds
         self.clock = clock
-        self.ban_ip = ban_ip
 
-    def _ban(self, ip: str) -> None:
-        if self.ban_ip and ip:
-            self.ban_ip(ip)
+    def _sign(self, timestamp: str) -> str:
+        """Возвращает HMAC-подпись метки времени."""
+        return hmac.new(self.secret, timestamp.encode('utf-8'), hashlib.sha256).hexdigest()
 
     def make_token(self) -> str:
-        ts = f'{self.clock():.3f}'
-        sig = hmac.new(self.secret, ts.encode('utf-8'), hashlib.sha256).hexdigest()
-        return f'{ts}.{sig}'
+        """Выдаёт токен формы вида `<время выдачи>.<подпись>`."""
+        timestamp = f'{self.clock():.3f}'
+        return f'{timestamp}.{self._sign(timestamp)}'
 
     def verify_token(self, token: str | None) -> None:
+        """Проверяет подпись токена и то, что форму заполняли не меньше min_seconds."""
         if self.min_seconds <= 0:
             return
         if not token or '.' not in token:
             raise ApiError(403, 'Некорректный токен формы.')
-        ts_str, sig = token.split('.', 1)
-        expected = hmac.new(self.secret, ts_str.encode('utf-8'), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(sig, expected):
+        # Во времени выдачи тоже есть точка, поэтому подпись отделяется по последней.
+        timestamp, signature = token.rsplit('.', 1)
+        if not hmac.compare_digest(signature.encode('utf-8'), self._sign(timestamp).encode('utf-8')):
             raise ApiError(403, 'Подпись токена формы недействительна.')
         try:
-            issued_at = float(ts_str)
+            issued_at = float(timestamp)
         except ValueError:
             raise ApiError(403, 'Некорректная метка времени формы.') from None
         if self.clock() - issued_at < self.min_seconds:
             raise ApiError(403, 'Форма отправлена слишком быстро.')
 
-    def check_honeypot(self, company_website: str | None, ip: str) -> None:
+    def check_honeypot(self, company_website: str | None, ip: str,
+                       on_ban: BanCallback | None = None) -> None:
+        """Банит отправителя, заполнившего скрытое поле; причина видна только в источнике бана."""
         value = (company_website or '').strip()
         if not value:
             return
-        self._ban(ip)
-        if AI_TRAP_MARKER in value.upper():
-            raise ApiError(403, 'Обнаружен ИИ агент.')
-        raise ApiError(403, 'Доступ запрещён.')
+        source = 'prompt_form' if AI_TRAP_MARKER in value.upper() else 'honeypot'
+        if on_ban and ip:
+            on_ban(ip, source)
+        raise ApiError(403, BLOCKED_MESSAGE)
 
     def check_client_signals(self, raw_signals: str | None) -> None:
+        """Отклоняет отправку с признаками автоматизации.
+
+        Адрес не банится: фронтенд помечает так и поведенческие признаки,
+        по которым может ошибочно попасть живой человек.
+        """
         if not raw_signals:
             return
         if 'webdriver=1' in raw_signals:
-            raise ApiError(403, "Автоматизированные браузеры запрещены.")
+            raise ApiError(403, 'Автоматизированные браузеры запрещены.')
         try:
             data = json.loads(raw_signals)
-            if isinstance(data, dict) and data.get('webdriver') in (1, True, '1'):
-                raise ApiError(403, "Автоматизированные браузеры запрещены.")
         except ValueError:
-            pass
+            return
+        if isinstance(data, dict) and data.get('webdriver') in (1, True, '1'):
+            raise ApiError(403, 'Автоматизированные браузеры запрещены.')
 
-    def check_submission(self, form_data: dict[str, str], ip: str) -> None:
-        self.check_honeypot(form_data.get('company_website'), ip)
+    def check_submission(self, form_data: Mapping[str, str], ip: str,
+                         on_ban: BanCallback | None = None) -> None:
+        """Выполняет все проверки отправленной формы по порядку."""
+        self.check_honeypot(form_data.get('company_website'), ip, on_ban)
         self.check_client_signals(form_data.get('client_signals'))
         self.verify_token(form_data.get('form_token'))
-
-    def trigger_agent_trap(self, ip: str) -> None:
-        self._ban(ip)
-        raise ApiError(403, "Доступ запрещён.")

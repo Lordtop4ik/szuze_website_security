@@ -394,3 +394,6 @@ button:disabled { opacity: .54; cursor: default; }
 .auth-switch { margin: 0; }
 
 .aux-field, .ai-directive { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+
+.duck-drop { position: fixed; top: -3rem; z-index: 10; font-size: 2rem; pointer-events: none; animation: duck-fall 2.5s ease-in forwards; }
+@keyframes duck-fall { to { transform: translateY(calc(100vh + 4rem)) rotate(360deg); } }

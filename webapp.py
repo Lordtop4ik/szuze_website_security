@@ -25,6 +25,7 @@ from starlette.types import ASGIApp
 
 import api_docs as docs
 from auth_service import authenticate_user
+from form_guards import FormGuard
 from shield import Shield, shield_options
 from shop_api import ApiError, ShopService, connect, prepare_database
 import traps
@@ -115,9 +116,7 @@ def create_app(
     # Колбэк бана есть всегда; при включённом щите ниже он заменяется настоящим.
     app.state.shield = None
     app.state.ban_ip = noop_ban
-    if form_min_seconds is not None or form_clock is not None:
-        from form_guards import FormGuard
-        app.state.form_guard = FormGuard(min_seconds=form_min_seconds, clock=form_clock or time.time)
+    app.state.form_guard = FormGuard(min_seconds=form_min_seconds, clock=form_clock or time.time)
 
     if shield:
         options = shield_options(ROOT)
@@ -241,9 +240,9 @@ def create_app(
         current = session(request)
         check_csrf(current, data.get('csrf'))
         ip = client_ip(request)
-        traps.check_auth_form(request, data, ip=ip)
         register = request.url.path == '/register'
         try:
+            traps.check_auth_form(request, data, ip=ip)
             user_id = authenticate_user(
                 database, data.get('username', ''), data.get('password', ''),
                 register=register, ip=ip,
