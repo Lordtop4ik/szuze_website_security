@@ -1,3 +1,5 @@
+"""Тесты разбора тела запросов, ограничения размера и порядка проверок."""
+from fastapi.testclient import TestClient
 import pytest
 
 
@@ -14,23 +16,33 @@ import pytest
         id='oversized-text',
     ),
 ])
-def test_order_reports_body_errors(shop_client, content, content_type, status, error):
+def test_order_reports_body_errors(
+    shop_client: TestClient,
+    content: bytes,
+    content_type: str,
+    status: int,
+    error: str,
+) -> None:
+    """POST /api/orders возвращает точный статус и сообщение при ошибках формата или размера тела."""
     response = shop_client.post('/api/orders', content=content, headers={'Content-Type': content_type})
     assert response.status_code == status
     assert response.json() == {'error': error}
 
 
-def test_order_checks_csrf_before_body(signed_in_client):
+def test_order_checks_csrf_before_body(signed_in_client: TestClient) -> None:
+    """Проверка CSRF на POST /api/orders выполняется раньше разбора JSON-тела."""
     response = signed_in_client.post('/api/orders', content=b'{')
     assert response.status_code == 403
 
 
-def test_product_checks_path_before_body(client):
+def test_product_checks_path_before_body(client: TestClient) -> None:
+    """Некорректный product_id отклоняется с 404 до чтения JSON-тела."""
     response = client.put('/api/products/INVALID', content=b'{')
     assert response.status_code == 404
 
 
-def test_product_checks_body_before_admin_token(client, admin_token):
+def test_product_checks_body_before_admin_token(client: TestClient, admin_token: str) -> None:
+    """Некорректный JSON на PUT /api/products/{id} даёт 400 до проверки X-Admin-Token."""
     response = client.put('/api/products/duck', content=b'{', headers={'Content-Type': 'application/json'})
     assert response.status_code == 400
 
@@ -39,7 +51,13 @@ def test_product_checks_body_before_admin_token(client, admin_token):
     ('application/json', 415, 'Требуется HTML-форма.'),
     ('application/x-www-form-urlencoded', 400, 'Некорректная форма.'),
 ])
-def test_form_reports_body_errors_before_csrf(client, content_type, status, error):
+def test_form_reports_body_errors_before_csrf(
+    client: TestClient,
+    content_type: str,
+    status: int,
+    error: str,
+) -> None:
+    """Ошибки Content-Type и кодировки формы на /login возвращаются до проверки CSRF."""
     response = client.post('/login', content=b'\xff', headers={'Content-Type': content_type})
     assert response.status_code == status
     assert response.json() == {'error': error}

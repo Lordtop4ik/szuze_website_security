@@ -1,17 +1,21 @@
 """Локальный сервер магазина и упаковка статической версии."""
 
 import argparse
+from collections.abc import Iterator
 import os
 from pathlib import Path
 import tempfile
+from typing import NoReturn
 import zipfile
 
 
-def raise_walk_error(error):
+def raise_walk_error(error: OSError) -> NoReturn:
+    """Пробрасывает ошибку обхода файловой системы из os.walk без молчаливого пропуска."""
     raise error
 
 
-def site_files(site):
+def site_files(site: Path) -> Iterator[Path]:
+    """Перебирает обычные файлы в каталоге site и запрещает символические ссылки."""
     for directory, directories, files in os.walk(site, followlinks=False, onerror=raise_walk_error):
         root = Path(directory)
         for entry in directories + files:
@@ -25,7 +29,8 @@ def site_files(site):
             yield path
 
 
-def pack(site):
+def pack(site: Path) -> None:
+    """Атомарно упаковывает содержимое site/ в архив shop.zip в корне проекта."""
     fd, name = tempfile.mkstemp(prefix='shop-', suffix='.zip', dir='.')
     os.close(fd)
     temporary = Path(name)
@@ -42,7 +47,8 @@ def pack(site):
     print('Ready: shop.zip (index.html at archive root)')
 
 
-def parse_args(site):
+def parse_args(site: Path) -> argparse.Namespace:
+    """Разбирает аргументы CLI и проверяет наличие site/index.html."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pack', action='store_true', help='Упаковать site/ в shop.zip')
     args = parser.parse_args()
@@ -51,7 +57,8 @@ def parse_args(site):
     return args
 
 
-def run_server():
+def run_server() -> None:
+    """Запускает Uvicorn с FastAPI-приложением магазина и настройками прокси из окружения."""
     # Keep packaging available without server dependencies.
     import uvicorn
 
@@ -69,7 +76,8 @@ def run_server():
     )
 
 
-def main():
+def main() -> None:
+    """Точка входа CLI: упаковывает статику при --pack или запускает сервер."""
     site = Path('site')
     if parse_args(site).pack:
         pack(site)

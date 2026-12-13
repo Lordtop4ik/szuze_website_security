@@ -1,8 +1,13 @@
 # Запуск за Cloudflare Tunnel (HTTPS на стороне Cloudflare -> HTTP к nginx:80 внутри Docker).
 # В панели Cloudflare Zero Trust настройте Public Hostname -> Service: http://nginx:80
 # и укажите CLOUDFLARE_TUNNEL_TOKEN в .env.
+# Порт nginx наружу не публикуется (ports: !reset []), поэтому обойти Cloudflare и подделать
+# CF-Connecting-IP напрямую по IP сервера нельзя.
 #   NGINX_CONF=./nginx/nginx.tunnel.conf docker compose -f compose.yaml -f compose.tunnel.yaml up -d --build
 services:
+  nginx:
+    ports: !reset []
+
   web:
     environment:
       COOKIE_SECURE: "1"

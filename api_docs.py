@@ -1,23 +1,30 @@
 """Схемы Swagger для маршрутов с ручным чтением ограниченного тела."""
+from typing import Any
+
+from fastapi import FastAPI
 
 TEXT = {'type': 'string'}
 INTEGER = {'type': 'integer'}
 PRODUCT_ID = {'type': 'string', 'pattern': '^[a-z0-9-]{1,40}$'}
 
 
-def object_schema(properties, required):
+def object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    """Строит JSON Schema для объекта с указанными свойствами и обязательными полями."""
     return {'type': 'object', 'properties': properties, 'required': required}
 
 
-def json_content(schema):
+def json_content(schema: dict[str, Any]) -> dict[str, Any]:
+    """Оборачивает схему в секцию content для типа application/json."""
     return {'application/json': {'schema': schema}}
 
 
-def body(schema, example):
+def body(schema: dict[str, Any], example: dict[str, Any]) -> dict[str, Any]:
+    """Формирует описание обязательного JSON-тела запроса с примером для OpenAPI."""
     return {'required': True, 'content': {'application/json': {'schema': schema, 'example': example}}}
 
 
-def response(description, schema):
+def response(description: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """Формирует описание JSON-ответа с текстом описания и схемой для OpenAPI."""
     return {'description': description, 'content': json_content(schema)}
 
 
@@ -74,10 +81,12 @@ SECURITY_SCHEMES = {
 }
 
 
-def configure_openapi(app):
+def configure_openapi(app: FastAPI) -> None:
+    """Подключает схемы безопасности и корректирует OpenAPI-документ приложения FastAPI."""
     generate_schema = app.openapi
 
-    def openapi():
+    def openapi() -> dict[str, Any]:
+        """Генерирует итоговую схему OpenAPI с securitySchemes и без лишнего ответа 422."""
         schema = generate_schema()
         components = schema.setdefault('components', {})
         components.setdefault('securitySchemes', {}).update(SECURITY_SCHEMES)

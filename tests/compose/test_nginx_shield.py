@@ -17,6 +17,25 @@ BOTS = {
 }
 
 
+# Те же строки лежат в tests/test_shield.py: общего модуля у тестов нет.
+BROWSER_AGENTS = {
+    'chrome-windows': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
+                      'Chrome/131.0.0.0 Safari/537.36',
+    'chrome-macos': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) '
+                    'Chrome/131.0.0.0 Safari/537.36',
+    'chrome-android': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) '
+                      'Chrome/131.0.0.0 Mobile Safari/537.36',
+    'firefox-windows': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
+    'firefox-macos': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0',
+    'safari-macos': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                    'Version/17.6 Safari/605.1.15',
+    'safari-ios': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 '
+                  '(KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1',
+    'edge-windows': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
+                    'Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+}
+
+
 def test_browser_is_served(browser: httpx.Client) -> None:
     """Обычный браузер получает главную страницу."""
     assert browser.get('/').status_code == 200
@@ -60,3 +79,9 @@ def test_application_port_is_not_published() -> None:
     """Порт приложения 8000 наружу не опубликован: подключиться в обход nginx нельзя."""
     with pytest.raises(OSError):
         socket.create_connection(('127.0.0.1', 8000), timeout=2).close()
+
+
+@pytest.mark.parametrize('agent', BROWSER_AGENTS.values(), ids=BROWSER_AGENTS.keys())
+def test_real_browsers_are_not_blocked(make_client: Callable[..., httpx.Client], agent: str) -> None:
+    """Позитивная матрица: настоящие браузеры (Chrome, Firefox, Safari, Edge) проходят nginx без ложных срабатываний."""
+    assert make_client({'User-Agent': agent}).get('/').status_code == 200

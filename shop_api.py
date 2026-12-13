@@ -1,10 +1,13 @@
 """Локальный JSON API и SQLite для магазина."""
+from collections.abc import Mapping
 from contextlib import closing
 import hmac
 import json
+from pathlib import Path
 import re
 from secrets import randbelow
 import sqlite3
+from typing import Any
 from urllib.parse import parse_qs
 
 PRODUCT_FIELDS = ('id', 'name', 'price', 'category', 'description', 'image', 'stock')
@@ -12,18 +15,23 @@ PROMO = 'DEBUG10'
 
 
 class ApiError(Exception):
-    def __init__(self, status, message):
+    """Ошибка бизнес-логики или валидации с HTTP-статусом и сообщением для клиента."""
+
+    def __init__(self, status: int, message: str) -> None:
+        """Сохраняет HTTP-статус и текст ошибки."""
         self.status = status
         super().__init__(message)
 
 
-def connect(database):
+def connect(database: str | Path) -> sqlite3.Connection:
+    """Открывает соединение с SQLite и включает доступ к полям строк по имени."""
     conn = sqlite3.connect(database, timeout=8)
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def prepare_database(database, catalog):
+def prepare_database(database: Path, catalog: Path) -> None:
+    """Создаёт таблицы БД, выполняет миграции и заполняет начальный каталог из catalog.js."""
     database.parent.mkdir(parents=True, exist_ok=True)
     prefix = 'const seedProducts = '
     source = catalog.read_text(encoding='utf-8').strip()
@@ -33,6 +41,8 @@ def prepare_database(database, catalog):
     for product in products:
         product['stock'] = 5 + randbelow(16)
     with closing(connect(database)) as conn, conn:
+        # WAL: запись не блокирует чтение при одновременных запросах; режим хранится в файле базы.
+        conn.execute('PRAGMA journal_mode=WAL')
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS products (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, price INTEGER NOT NULL CHECK(price > 0),
@@ -51,6 +61,8 @@ def prepare_database(database, catalog):
             CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER, csrf TEXT NOT NULL, expires REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS login_attempts (username TEXT NOT NULL, ip TEXT NOT NULL, ts REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS login_attempts_ts ON login_attempts(ts);
+            CREATE TABLE IF NOT EXISTS banned_ips (ip TEXT PRIMARY KEY, reason TEXT NOT NULL, banned_until REAL);
+            CREATE INDEX IF NOT EXISTS banned_ips_until ON banned_ips(banned_until);
         """)
         conn.executemany(
             'INSERT OR IGNORE INTO products VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -62,11 +74,12 @@ def prepare_database(database, catalog):
         )
 
 
-def validate_order(body):
+def validate_order(body: dict[str, Any]) -> tuple[dict[str, int], str, str | None]:
+    """Проверяет тело заказа и возвращает агрегированные количества, промокод и requestId."""
     items = body.get('items')
     if not isinstance(items, list) or not 1 <= len(items) <= 100:
         raise ApiError(400, 'Укажите от 1 до 100 строк заказа.')
-    quantities = {}
+    quantities: dict[str, int] = {}
     for item in items:
         if not isinstance(item, dict):
             raise ApiError(400, 'Некорректная строка заказа.')
@@ -89,7 +102,8 @@ def validate_order(body):
     return quantities, promo, request_id
 
 
-def deduct_stock(conn, quantities):
+def deduct_stock(conn: sqlite3.Connection, quantities: dict[str, int]) -> int:
+    """Списывает остатки товаров в текущей транзакции и возвращает сумму заказа в копейках."""
     total = 0
     for product_id, quantity in quantities.items():
         product = conn.execute('SELECT * FROM products WHERE id = ?', (product_id,)).fetchone()
@@ -105,8 +119,9 @@ def deduct_stock(conn, quantities):
     return total
 
 
-def validate_product(product_id, data):
-    product = {'id': product_id}
+def validate_product(product_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Проверяет поля товара для административного сохранения и возвращает очищенный словарь."""
+    product: dict[str, Any] = {'id': product_id}
     for field, limit in (('name', 100), ('category', 60), ('description', 240)):
         value = data.get(field)
         if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
@@ -129,11 +144,22 @@ def validate_product(product_id, data):
 
 
 class ShopService:
-    def __init__(self, database, admin_token='', headers=None, body=None, user_id=None):
+    """Сервис бизнес-операций магазина: каталог, оформление заказов и администрирование товаров."""
+
+    def __init__(
+        self,
+        database: str | Path,
+        admin_token: str = '',
+        headers: Mapping[str, str] | None = None,
+        body: dict[str, Any] | None = None,
+        user_id: int | None = None,
+    ) -> None:
+        """Сохраняет параметры запроса и путь к базе для выполнения операции магазина."""
         self.database, self.admin_token = database, admin_token
         self.headers, self.body, self.user_id = headers or {}, body, user_id
 
-    def get_products(self, query):
+    def get_products(self, query: str) -> tuple[int, list[dict[str, Any]]]:
+        """Возвращает каталог товаров с необязательной фильтрацией по названию и категории."""
         params = parse_qs(query)
         needle = params.get('q', [''])[0].strip().casefold()
         category = params.get('category', [''])[0]
@@ -145,8 +171,9 @@ class ShopService:
             ]
         return 200, products
 
-    def create_order(self):
-        quantities, promo, request_id = validate_order(self.body)
+    def create_order(self) -> tuple[int, dict[str, int]]:
+        """Создаёт заказ с идемпотентностью по requestId и атомарным списанием остатков."""
+        quantities, promo, request_id = validate_order(self.body or {})
         payload = json.dumps([quantities, promo], sort_keys=True)
         with closing(connect(self.database)) as conn, conn:
             # The write lock covers stock checks, decrement and order creation.
@@ -166,15 +193,16 @@ class ShopService:
                 'INSERT INTO orders (request_id, payload, total_kopecks, user_id) VALUES (?, ?, ?, ?)',
                 (request_id, payload, total, self.user_id),
             ).lastrowid
-        return 201, {'id': order_id, 'totalKopecks': total}
+        return 201, {'id': int(order_id), 'totalKopecks': total}
 
-    def put_product(self, product_id):
+    def put_product(self, product_id: str) -> tuple[int, dict[str, Any]]:
+        """Добавляет или обновляет товар в каталоге при валидном токене администратора."""
         if not self.admin_token:
             raise ApiError(403, 'Изменение каталога отключено.')
         token = self.headers.get('X-Admin-Token', '').encode('utf-8')
         if not hmac.compare_digest(token, self.admin_token.encode('utf-8')):
             raise ApiError(403, 'Требуется токен администратора.')
-        product = validate_product(product_id, self.body)
+        product = validate_product(product_id, self.body or {})
         with closing(connect(self.database)) as conn, conn:
             conn.execute("""
                 INSERT INTO products VALUES (?, ?, ?, ?, ?, ?, ?)

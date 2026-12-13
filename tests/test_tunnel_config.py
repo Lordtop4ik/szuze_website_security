@@ -25,8 +25,9 @@ def test_tunnel_nginx_avoids_https_redirect_loop_and_hides_docs() -> None:
 
 
 def test_compose_tunnel_enables_secure_cookies_and_cloudflared() -> None:
-    """Compose-оверлей для туннеля включает COOKIE_SECURE=1 и поднимает cloudflared."""
+    """Compose-оверлей для туннеля включает COOKIE_SECURE=1, закрывает порт nginx наружу и поднимает cloudflared."""
     compose = (ROOT / 'compose.tunnel.yaml').read_text(encoding='utf-8')
+    assert 'ports: !reset []' in compose
     assert 'COOKIE_SECURE: "1"' in compose
     assert 'cloudflare/cloudflared' in compose
     assert 'CLOUDFLARE_TUNNEL_TOKEN' in compose

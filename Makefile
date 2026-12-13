@@ -1,5 +1,5 @@
 UV ?= uv
-.PHONY: run pack test docker-build docker-run up down logs smoke datacenter-ips protection-check cert
+.PHONY: run pack test docker-build docker-run up down logs smoke datacenter-ips protection-check cert logrotate-install
 run:
 	$(UV) run --locked python main.py
 pack:
@@ -19,10 +19,16 @@ smoke:
 	docker compose up --build -d --wait --wait-timeout 60
 	COMPOSE_STACK=1 $(UV) run --locked pytest -q tests/compose
 	docker compose down
-# Обновить список диапазонов дата-центров для фильтра по IP, затем перечитать конфиг nginx
+# Обновить список диапазонов дата-центров для фильтра по IP, перечитать конфиг nginx и перезапустить web:
+# щит в приложении читает список при запуске
 datacenter-ips:
 	python3 scripts/update_datacenter_ips.py
 	-docker compose exec nginx nginx -s reload
+	-docker compose restart web
+# Ротация журналов nginx (logs/*.log) на сервере: ставит правило logrotate для этого проекта
+logrotate-install:
+	sed "s|__LOGS__|$(CURDIR)/logs|" nginx/logrotate.conf | sudo tee /etc/logrotate.d/shop-nginx > /dev/null
+	sudo logrotate --debug /etc/logrotate.d/shop-nginx
 # Имитация ботов через pytest: что отсекает щит (стенд должен быть запущен: make up)
 protection-check:
 	COMPOSE_STACK=1 $(UV) run --locked pytest -v tests/compose/test_nginx_shield.py tests/compose/test_rate_limits.py
