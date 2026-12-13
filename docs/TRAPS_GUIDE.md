@@ -1,34 +1,38 @@
-# Инструкция для подкоманды «Ловушки для ИИ и Формы»
+# Ловушки для ИИ и защита форм (`traps.py`, `form_guards.py`)
 
-Этот документ описывает готовые точки стыковки бэкенда для механизмов №4–5 (CSS-honeypot, невидимая prompt-инструкция для ИИ-агентов) и бонусной задачи.
+Этот документ описывает реализацию механизмов №4–5 (CSS-honeypot, невидимая prompt-инструкция для ИИ-агентов), бонусной проверки времени заполнения формы и клиентского детекта автоматизации.
 
-## 1. Где писать код (чтобы не было конфликтов в `webapp.py`)
+## 1. Структура файлов
 
-- **`traps.py`** — вся серверная логика ловушек. `webapp.py` уже подключён к нему, править `webapp.py` не нужно.
-- **`templates/auth.html`** — HTML-разметка формы входа/регистрации (один шаблон на `/login` и `/register`; поля `username`, `password`, `csrf`, `next` сохраняем).
-- **`site/styles.css`** — стили для скрытия CSS-honeypot и невидимых элементов.
-- **`tests/test_traps_*.py`** — позитивные и негативные автотесты на `pytest`.
+- **`form_guards.py`** — класс `FormGuard`: HMAC-токен времени заполнения формы (`FORM_MIN_SECONDS`, `FORM_SECRET`), проверка CSS-honeypot (`company_website`) с выделением маркера `AI-AGENT-CHECK` и разбор клиентских сигналов (`client_signals`).
+- **`traps.py`** — точка стыковки с `webapp.py`: `form_context()`, `check_auth_form()`, `trigger_trap()`, `is_valid_source()`.
+- **`templates/auth.html`** — скрытые поля `form_token`, `client_signals`, CSS-honeypot `company_website` (`.aux-field`), prompt-инструкция (`.ai-directive`), приманка `/api/traps/password-reset` и лёгкие скрипты `/bot-signals.js` + `/auth-traps.js`.
+- **`site/index.html`, `site/styles.css`, `site/robots.txt`, `site/sitemap.xml`** — prompt-инструкция `/api/internal/agent-verify`, скрытые ссылки/форма-приманка и клиентские скрипты (`price-guard.js`, `bot-signals.js`, `bot-watch.js`, `bait.js`).
+- **`tests/test_traps_hook.py`, `tests/test_traps_forms.py`, `tests/compose/test_traps.py`** — позитивные, негативные и сквозные (через `nginx`) автотесты на `pytest`.
 
 Ветку создавайте от актуального `origin/dev`, PR открывайте в `dev`.
 
 ---
 
-## 2. Готовый HTTP-эндпоинт для Prompt Injection и JS-ловушек
+## 2. HTTP-эндпоинты ловушек (Prompt Injection, приманки и JS-детект)
 
 ```text
+GET  /api/internal/agent-verify
 GET  /api/traps/{source}
 POST /api/traps/{source}
 ```
 
-- `{source}` — короткий идентификатор ловушки по шаблону `[a-z0-9_-]{1,32}`, например:
-  - `GET /api/traps/prompt` — для невидимой prompt-инструкции в HTML (ИИ-агент переходит по ссылке / дёргает URL без CSRF);
-  - `POST /api/traps/headless` — для клиентского JS-детекта (`fetch` / `navigator.sendBeacon`).
-- Что делает эндпоинт:
-  1. Берёт IP строго из `client_ip(request)` (бот может забанить только сам себя);
-  2. Вызывает `traps.trigger_trap(request, ip=..., source=source)` → записывает бан в `banned_ips` и в память щита (`app.state.ban_ip`);
-  3. Возвращает `403` с `Cache-Control: no-store`.
-- Скрыт из `/docs` и `/openapi.json` (`include_in_schema=False`).
-- Работает через `nginx` и Cloudflare Tunnel из коробки (все маршруты `/api/*` уже проксируются в FastAPI).
+- `GET /api/internal/agent-verify` — маскирующий URL для невидимой prompt-инструкции на главной странице (чтобы ИИ-агент не заподозрил слово `traps` в пути).
+- `{source}` в `/api/traps/{source}` — короткий идентификатор ловушки по шаблону `[a-z0-9_-]{1,32}`, например:
+  - `GET /api/traps/prompt`, `admin`, `export`, `env-backup`, `db-dump`, `secret-sale`, `jsonld`, `sitemap`, `golden-duck`, `password-reset` — для скрытых ссылок и приманок;
+  - `POST /api/traps/headless` — для клиентского JS-детекта (`navigator.sendBeacon` в `site/bot-watch.js`);
+  - `POST /api/traps/fake-login` — для скрытой фейковой формы входа администратора.
+- Что делают эндпоинты:
+  1. Берут IP строго из `client_ip(request)` (бот может забанить только сам себя);
+  2. Вызывают `traps.trigger_trap(request, ip=..., source=...)` → записывают бан в `banned_ips` и в память щита (`app.state.ban_ip`);
+  3. Возвращают `403` с `Cache-Control: no-store`.
+- Скрыты из `/docs` и `/openapi.json` (`include_in_schema=False`).
+- Работают через `nginx` и Cloudflare Tunnel из коробки (все маршруты `/api/*` уже проксируются в FastAPI).
 
 ---
 

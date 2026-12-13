@@ -142,14 +142,23 @@ def test_bad_timing_or_token_rerenders_form(
     assert not shield_client.app.state.shield.bans
 
 
-@pytest.mark.parametrize('signals', ['webdriver=1', json.dumps({'webdriver': True}), 'webdriver=1;too-fast'])
+@pytest.mark.parametrize('signals,expected_message', [
+    ('webdriver=1', 'Автоматизированные браузеры запрещены.'),
+    (json.dumps({'webdriver': True}), 'Автоматизированные браузеры запрещены.'),
+    ('webdriver=1;navigator,too-fast', 'Автоматизированные браузеры запрещены.'),
+    ('webdriver=1;too-fast', 'Форма отправлена слишком быстро. Повторите попытку.'),
+    ('webdriver=1;patched-getter', 'Не удалось подтвердить отправку формы. Обновите страницу и повторите попытку.'),
+    ('webdriver=1;no-input,too-fast', 'Не удалось подтвердить отправку формы. Обновите страницу и повторите попытку.'),
+])
 def test_automation_signals_are_rejected_without_ban(
-    shield_client: TestClient, clock: FakeClock, signals: str,
+    shield_client: TestClient, clock: FakeClock, signals: str, expected_message: str,
 ) -> None:
-    """Признаки автоматизации отклоняют отправку, но не банят адрес."""
+    """Признаки автоматизации и поведенческие сигналы отклоняют отправку с понятным текстом и без бана."""
     token = form_token(shield_client)
     clock.now += MIN_SECONDS
-    assert submit(shield_client, '/register', token, client_signals=signals).status_code == 403
+    response = submit(shield_client, '/register', token, client_signals=signals)
+    assert response.status_code == 403
+    assert expected_message in response.text
     assert not shield_client.app.state.shield.bans
 
 

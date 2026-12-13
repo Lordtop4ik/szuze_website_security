@@ -13,6 +13,9 @@ from shop_api import ApiError
 DEFAULT_FORM_MIN_SECONDS = 0.0
 AI_TRAP_MARKER = 'AI-AGENT-CHECK'
 BLOCKED_MESSAGE = 'Доступ запрещён.'
+SOFT_SIGNAL_REASONS = frozenset({
+    'no-input', 'too-fast', 'patched-navigator', 'patched-getter', 'iframe-mismatch',
+})
 
 BanCallback = Callable[[str, str], None]
 
@@ -68,14 +71,21 @@ class FormGuard:
         raise ApiError(403, BLOCKED_MESSAGE)
 
     def check_client_signals(self, raw_signals: str | None) -> None:
-        """Отклоняет отправку с признаками автоматизации.
+        """Отклоняет отправку с признаками автоматизации или аномального заполнения.
 
         Адрес не банится: фронтенд помечает так и поведенческие признаки,
-        по которым может ошибочно попасть живой человек.
+        по которым может ошибочно попасть живой человек. Для мягких причин
+        возвращается понятное пользователю сообщение вместо обвинения в боте.
         """
         if not raw_signals:
             return
         if 'webdriver=1' in raw_signals:
+            if raw_signals.startswith('webdriver=1;'):
+                reasons = {item.strip() for item in raw_signals.split(';', 1)[1].split(',') if item.strip()}
+                if reasons and reasons <= SOFT_SIGNAL_REASONS:
+                    if reasons == {'too-fast'}:
+                        raise ApiError(403, 'Форма отправлена слишком быстро. Повторите попытку.')
+                    raise ApiError(403, 'Не удалось подтвердить отправку формы. Обновите страницу и повторите попытку.')
             raise ApiError(403, 'Автоматизированные браузеры запрещены.')
         try:
             data = json.loads(raw_signals)
