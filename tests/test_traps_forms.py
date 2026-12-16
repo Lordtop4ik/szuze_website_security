@@ -82,12 +82,12 @@ def ban_reason(db_path: Path, ip: str) -> str:
         conn.close()
 
 
-def test_human_passes_register_and_login(shield_client: TestClient, clock: FakeClock) -> None:
+@pytest.mark.parametrize('path', ['/register', '/login'])
+def test_human_passes_register_and_login(shield_client: TestClient, clock: FakeClock, path: str) -> None:
     """Человек с пустой ловушкой и нормальным временем заполнения не блокируется."""
-    for path in ('/register', '/login'):
-        token = form_token(shield_client, path)
-        clock.now += MIN_SECONDS
-        assert submit(shield_client, path, token).status_code == 303
+    token = form_token(shield_client, path)
+    clock.now += MIN_SECONDS
+    assert submit(shield_client, path, token).status_code == 303
     assert not shield_client.app.state.shield.bans
 
 
@@ -142,14 +142,23 @@ def test_bad_timing_or_token_rerenders_form(
     assert not shield_client.app.state.shield.bans
 
 
-@pytest.mark.parametrize('signals', ['webdriver=1', json.dumps({'webdriver': True}), 'webdriver=1;too-fast'])
+@pytest.mark.parametrize('signals,expected_message', [
+    ('webdriver=1', 'Автоматизированные браузеры запрещены.'),
+    (json.dumps({'webdriver': True}), 'Автоматизированные браузеры запрещены.'),
+    ('webdriver=1;navigator,too-fast', 'Автоматизированные браузеры запрещены.'),
+    ('webdriver=1;too-fast', 'Форма отправлена слишком быстро. Повторите попытку.'),
+    ('webdriver=1;patched-getter', 'Не удалось подтвердить отправку формы. Обновите страницу и повторите попытку.'),
+    ('webdriver=1;no-input,too-fast', 'Не удалось подтвердить отправку формы. Обновите страницу и повторите попытку.'),
+])
 def test_automation_signals_are_rejected_without_ban(
-    shield_client: TestClient, clock: FakeClock, signals: str,
+    shield_client: TestClient, clock: FakeClock, signals: str, expected_message: str,
 ) -> None:
-    """Признаки автоматизации отклоняют отправку, но не банят адрес."""
+    """Признаки автоматизации и поведенческие сигналы отклоняют отправку с понятным текстом и без бана."""
     token = form_token(shield_client)
     clock.now += MIN_SECONDS
-    assert submit(shield_client, '/register', token, client_signals=signals).status_code == 403
+    response = submit(shield_client, '/register', token, client_signals=signals)
+    assert response.status_code == 403
+    assert expected_message in response.text
     assert not shield_client.app.state.shield.bans
 
 
@@ -176,13 +185,15 @@ def test_token_with_fraction_is_valid() -> None:
     guard.verify_token(token)
 
 
+@pytest.mark.parametrize('fragment', [
+    'name="company_website"', 'name="client_signals"', 'name="form_token"',
+    'class="ai-directive"', '/auth-traps.js',
+])
 @pytest.mark.parametrize('path', ['/login', '/register'])
-def test_form_page_contains_traps(client: TestClient, path: str) -> None:
+def test_form_page_contains_traps(client: TestClient, path: str, fragment: str) -> None:
     """Обе формы содержат поля ловушек и подключают лёгкий скрипт вместо скрипта магазина."""
     html = client.get(path).text
-    for fragment in ('name="company_website"', 'name="client_signals"', 'name="form_token"',
-                     'class="ai-directive"', '/auth-traps.js'):
-        assert fragment in html
+    assert fragment in html
     assert '/app.js' not in html
 
 
