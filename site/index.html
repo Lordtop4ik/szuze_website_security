@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101111">
   <title>Czuze — Лавка отладчика</title>
-  <link rel="stylesheet" href="./styles.css?v=20261213-traps">
+  <link rel="stylesheet" href="./styles.css?v=20261213-viewer2">
   <script src="./catalog.js?v=20261111-all-models-v2" defer></script>
   <script src="./shop-mode.js?v=20261111-all-models-v2" defer></script>
   <script src="./shop-rules.js?v=20261111-all-models-v2" defer></script>
-  <script src="./model-geometry.js?v=20261111-all-models-v2" defer></script>
-  <script src="./product-models.js?v=20261111-all-models-v2" defer></script>
+  <script src="./model-geometry.js?v=20261213-studio" defer></script>
+  <script src="./product-models.js?v=20261213-viewer2" defer></script>
   <script src="./price-guard.js?v=20261213" defer></script>
   <script src="./app.js?v=20261213-traps" defer></script>
   <script src="./bot-signals.js?v=20261213-2" defer></script>
@@ -127,17 +127,17 @@
   </div>
   <dialog id="product-model-dialog" aria-labelledby="product-model-title">
     <header class="model-header">
-      <div><p class="eyebrow">// OBJECT VIEWER</p><h2 id="product-model-title">3D-просмотр</h2></div>
+      <h2 id="product-model-title">3D-просмотр</h2>
       <form method="dialog"><button type="submit" class="secondary" aria-label="Закрыть 3D-просмотр">×</button></form>
     </header>
-    <p id="product-model-hint" class="muted">Тяните модель мышью или пальцем. Стрелки поворачивают, колёсико и клавиши + / − меняют масштаб.</p>
-    <div id="product-model-variants" class="model-variants" hidden>
-      <label id="product-model-variant-label" for="product-model-variant">Оформление</label>
-      <select id="product-model-variant"></select>
-      <span id="product-model-variant-status" class="sr-only" role="status"></span>
-      <small>Вариант для 3D-просмотра</small>
+    <div id="product-model-variants" class="model-variants" role="group" aria-labelledby="product-model-variant-label" hidden>
+      <span id="product-model-variant-label">Оформление</span>
+      <div id="product-model-variant"></div>
     </div>
-    <canvas id="product-model" width="720" height="500" tabindex="0" aria-label="Вращаемая 3D-модель товара" aria-describedby="product-model-hint"></canvas>
+    <div class="model-stage">
+      <canvas id="product-model" width="720" height="500" tabindex="0" aria-label="Вращаемая 3D-модель товара" aria-describedby="product-model-hint"></canvas>
+      <span id="product-model-angle" aria-hidden="true"></span>
+    </div>
     <p id="product-model-unavailable" class="muted" hidden>3D-просмотр недоступен в этом браузере. Фотографии есть в карточке товара.</p>
     <div class="model-controls">
       <button type="button" class="secondary" data-model-turn="-1" aria-label="Повернуть влево">←</button>
@@ -146,8 +146,8 @@
       <button type="button" class="secondary" data-model-zoom="1" aria-label="Увеличить масштаб">+</button>
       <button type="button" class="secondary" id="product-model-spin" aria-pressed="false">Автовращение</button>
       <button type="button" class="secondary" id="product-model-reset">Исходный вид</button>
-      <span id="product-model-angle" class="muted" aria-hidden="true"></span>
     </div>
+    <p id="product-model-hint" class="muted">Поворот — перетаскивание или стрелки. Масштаб — колёсико или клавиши + и −.</p>
   </dialog>
   <dialog id="duck-dialog" aria-labelledby="duck-title">
     <header class="duck-heading">
