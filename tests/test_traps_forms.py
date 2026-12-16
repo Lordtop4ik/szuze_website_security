@@ -85,6 +85,10 @@ def ban_reason(db_path: Path, ip: str) -> str:
 @pytest.mark.parametrize('path', ['/register', '/login'])
 def test_human_passes_register_and_login(shield_client: TestClient, clock: FakeClock, path: str) -> None:
     """Человек с пустой ловушкой и нормальным временем заполнения не блокируется."""
+    if path == '/login':
+        reg_token = form_token(shield_client, '/register')
+        clock.now += MIN_SECONDS
+        assert submit(shield_client, '/register', reg_token).status_code == 303
     token = form_token(shield_client, path)
     clock.now += MIN_SECONDS
     assert submit(shield_client, path, token).status_code == 303
