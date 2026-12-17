@@ -47,13 +47,28 @@ def test_invalid_trap_source_is_proxied_to_app(browser: httpx.Client) -> None:
     assert response.json()['error'] == 'Маршрут не найден.'
 
 
-def test_register_page_and_fast_submit_work_through_nginx(browser: httpx.Client) -> None:
-    """Форма /register через nginx содержит ловушки и отклоняет мгновенную отправку без бана IP."""
+@pytest.fixture(scope='module')
+def register_page(base_url: str, browser_headers: dict[str, str]) -> httpx.Response:
+    """Один раз за модуль запрашивает /register через nginx, не расходуя лимит zone=auth."""
+    with httpx.Client(base_url=base_url, headers=browser_headers, timeout=10) as client:
+        response = client.get('/register')
+    assert response.status_code == 200
+    return response
+
+
+@pytest.mark.parametrize('fragment', [
+    'name="company_website"', 'name="client_signals"', 'name="form_token"',
+    'class="ai-directive"', '/auth-traps.js',
+])
+def test_register_page_exposes_traps_through_nginx(register_page: httpx.Response, fragment: str) -> None:
+    """Форма /register через nginx содержит скрытые поля ловушек и скрипт защиты."""
+    assert fragment in register_page.text
+
+
+def test_register_fast_submit_returns_neutral_403_through_nginx(browser: httpx.Client) -> None:
+    """Мгновенная отправка /register через nginx возвращает нейтральный 403 без бана IP."""
     page = browser.get('/register')
     assert page.status_code == 200
-    for fragment in ('name="company_website"', 'name="client_signals"', 'name="form_token"',
-                     'class="ai-directive"', '/auth-traps.js'):
-        assert fragment in page.text
 
     csrf_match = re.search(r'name="csrf" value="([^"]+)"', page.text)
     token_match = re.search(r'name="form_token" value="([^"]+)"', page.text)
@@ -69,5 +84,5 @@ def test_register_page_and_fast_submit_work_through_nginx(browser: httpx.Client)
     })
     assert fast_submit.status_code == 403
     assert fast_submit.headers['content-type'].startswith('text/html')
-    assert 'role="alert"' in fast_submit.text
+    assert '<p class="auth-error" role="alert">Доступ запрещён.</p>' in fast_submit.text
     assert browser.get('/api/products', params={'after_fast': '1'}).status_code == 200

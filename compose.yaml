@@ -25,6 +25,7 @@ services:
       SHOP_DB: /app/data/shop.sqlite3
       COOKIE_SECURE: ${COOKIE_SECURE:-0}  # 0 для HTTP; боевой compose.prod.yaml ставит 1
       FORM_MIN_SECONDS: ${FORM_MIN_SECONDS:-2}  # минимум секунд на заполнение формы, 0 выключает проверку
+      FORM_SECRET: ${FORM_SECRET:-}  # ключ подписи токена формы (пусто -> случайный при старте)
       SHIELD_ENABLED: "1"  # второй уровень щита в приложении (shield.py)
       SHOP_ADMIN_TOKEN: ${SHOP_ADMIN_TOKEN:-}
     volumes:

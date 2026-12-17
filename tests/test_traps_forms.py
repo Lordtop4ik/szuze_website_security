@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from form_guards import FormGuard
-from shop_api import connect
+from form_guards import BLOCKED_MESSAGE, FormGuard
+from shop_api import ApiError, connect
 import webapp
 
 BROWSER_UA = (
@@ -82,12 +82,16 @@ def ban_reason(db_path: Path, ip: str) -> str:
         conn.close()
 
 
-def test_human_passes_register_and_login(shield_client: TestClient, clock: FakeClock) -> None:
+@pytest.mark.parametrize('path', ['/register', '/login'])
+def test_human_passes_register_and_login(shield_client: TestClient, clock: FakeClock, path: str) -> None:
     """Человек с пустой ловушкой и нормальным временем заполнения не блокируется."""
-    for path in ('/register', '/login'):
-        token = form_token(shield_client, path)
+    if path == '/login':
+        reg_token = form_token(shield_client, '/register')
         clock.now += MIN_SECONDS
-        assert submit(shield_client, path, token).status_code == 303
+        assert submit(shield_client, '/register', reg_token).status_code == 303
+    token = form_token(shield_client, path)
+    clock.now += MIN_SECONDS
+    assert submit(shield_client, path, token).status_code == 303
     assert not shield_client.app.state.shield.bans
 
 
@@ -131,13 +135,13 @@ def test_agent_verify_trap(shield_client: TestClient, monkeypatch: pytest.Monkey
 def test_bad_timing_or_token_rerenders_form(
     shield_client: TestClient, clock: FakeClock, make_token: Callable[[str], str], delay: float,
 ) -> None:
-    """Быстрая отправка и испорченный токен дают 403 с формой и свежим токеном, без бана."""
+    """Быстрая отправка и испорченный токен дают нейтральный 403 с формой и свежим токеном, без бана."""
     token = form_token(shield_client)
     clock.now += delay
     response = submit(shield_client, '/register', make_token(token))
     assert response.status_code == 403
     assert response.headers['content-type'].startswith('text/html')
-    assert 'role="alert"' in response.text
+    assert '<p class="auth-error" role="alert">Доступ запрещён.</p>' in response.text
     assert f'value="{clock.now:.3f}.' in response.text
     assert not shield_client.app.state.shield.bans
 
@@ -170,10 +174,40 @@ def test_normal_signals_are_accepted(shield_client: TestClient, clock: FakeClock
     assert submit(shield_client, '/register', token, client_signals=signals).status_code == 303
 
 
-def test_min_seconds_is_read_when_app_is_created(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """FORM_MIN_SECONDS, заданная после импорта модулей, действует на новое приложение."""
-    monkeypatch.setenv('FORM_MIN_SECONDS', '7')
-    assert webapp.create_app(db_path, cookie_secure=False).state.form_guard.min_seconds == 7
+@pytest.mark.parametrize('raw_env,expected', [('7', 7.0), ('', 0.0), ('   ', 0.0)])
+def test_min_seconds_is_read_when_app_is_created(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch, raw_env: str, expected: float,
+) -> None:
+    """FORM_MIN_SECONDS читается при создании приложения; пустое или пробельное значение даёт 0."""
+    monkeypatch.setenv('FORM_MIN_SECONDS', raw_env)
+    assert webapp.create_app(db_path, cookie_secure=False).state.form_guard.min_seconds == expected
+
+
+def test_deep_json_client_signals_does_not_crash(shield_client: TestClient, clock: FakeClock) -> None:
+    """Глубоко вложенный JSON в client_signals не вызывает RecursionError и HTTP 500."""
+    token = form_token(shield_client)
+    csrf = shield_client.get('/api/auth/me').json()['csrf']
+    clock.now += MIN_SECONDS
+    deep = '[' * 10000 + ']' * 10000
+    body = (
+        f'username=alice&password=password123&csrf={csrf}&form_token={token}'
+        f'&company_website=&client_signals={deep}'
+    ).encode()
+    response = shield_client.post(
+        '/register', content=body, headers={'Content-Type': 'application/x-www-form-urlencoded'},
+    )
+    assert response.status_code == 303
+
+
+@pytest.mark.parametrize('bad_timestamp', ['nan', 'inf', '-inf'])
+def test_non_finite_signed_timestamp_is_rejected(bad_timestamp: str) -> None:
+    """Подписанные нечисловые/бесконечные метки времени отклоняются нейтральным 403."""
+    guard = FormGuard(secret=b'test', min_seconds=1, clock=FakeClock())
+    token = f'{bad_timestamp}.{guard._sign(bad_timestamp)}'
+    with pytest.raises(ApiError) as exc_info:
+        guard.verify_token(token)
+    assert exc_info.value.status == 403
+    assert str(exc_info.value) == BLOCKED_MESSAGE
 
 
 def test_token_with_fraction_is_valid() -> None:
@@ -185,13 +219,15 @@ def test_token_with_fraction_is_valid() -> None:
     guard.verify_token(token)
 
 
+@pytest.mark.parametrize('fragment', [
+    'name="company_website"', 'name="client_signals"', 'name="form_token"',
+    'class="ai-directive"', '/auth-traps.js',
+])
 @pytest.mark.parametrize('path', ['/login', '/register'])
-def test_form_page_contains_traps(client: TestClient, path: str) -> None:
+def test_form_page_contains_traps(client: TestClient, path: str, fragment: str) -> None:
     """Обе формы содержат поля ловушек и подключают лёгкий скрипт вместо скрипта магазина."""
     html = client.get(path).text
-    for fragment in ('name="company_website"', 'name="client_signals"', 'name="form_token"',
-                     'class="ai-directive"', '/auth-traps.js'):
-        assert fragment in html
+    assert fragment in html
     assert '/app.js' not in html
 
 
