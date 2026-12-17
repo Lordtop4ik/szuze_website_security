@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import time
@@ -44,7 +45,8 @@ class FormGuard:
         """
         self.secret = secret or os.getenv('FORM_SECRET', '').encode() or secrets.token_bytes(32)
         if min_seconds is None:
-            min_seconds = float(os.getenv('FORM_MIN_SECONDS') or DEFAULT_FORM_MIN_SECONDS)
+            raw_min = (os.getenv('FORM_MIN_SECONDS') or '').strip()
+            min_seconds = float(raw_min) if raw_min else DEFAULT_FORM_MIN_SECONDS
         self.min_seconds = min_seconds
         self.clock = clock
 
@@ -75,7 +77,7 @@ class FormGuard:
             issued_at = float(timestamp)
         except ValueError:
             raise ApiError(403, BLOCKED_MESSAGE) from None
-        if self.clock() - issued_at < self.min_seconds:
+        if not math.isfinite(issued_at) or self.clock() - issued_at < self.min_seconds:
             raise ApiError(403, BLOCKED_MESSAGE)
 
     def check_honeypot(self, company_website: str | None, ip: str,
@@ -112,7 +114,7 @@ class FormGuard:
             raise ApiError(403, 'Автоматизированные браузеры запрещены.')
         try:
             data = json.loads(raw_signals)
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if isinstance(data, dict) and data.get('webdriver') in (1, True, '1'):
             raise ApiError(403, 'Автоматизированные браузеры запрещены.')
