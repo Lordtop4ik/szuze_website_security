@@ -135,13 +135,13 @@ def test_agent_verify_trap(shield_client: TestClient, monkeypatch: pytest.Monkey
 def test_bad_timing_or_token_rerenders_form(
     shield_client: TestClient, clock: FakeClock, make_token: Callable[[str], str], delay: float,
 ) -> None:
-    """Быстрая отправка и испорченный токен дают 403 с формой и свежим токеном, без бана."""
+    """Быстрая отправка и испорченный токен дают нейтральный 403 с формой и свежим токеном, без бана."""
     token = form_token(shield_client)
     clock.now += delay
     response = submit(shield_client, '/register', make_token(token))
     assert response.status_code == 403
     assert response.headers['content-type'].startswith('text/html')
-    assert 'role="alert"' in response.text
+    assert '<p class="auth-error" role="alert">Доступ запрещён.</p>' in response.text
     assert f'value="{clock.now:.3f}.' in response.text
     assert not shield_client.app.state.shield.bans
 

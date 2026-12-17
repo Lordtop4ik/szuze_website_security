@@ -16,17 +16,18 @@
 
 ## 2. HTTP-эндпоинты ловушек (Prompt Injection, приманки и JS-детект)
 
+Основной стандарт маршрутов ловушек — единый префикс `/api/traps/{source}`:
+
 ```text
-GET  /api/internal/agent-verify
 GET  /api/traps/{source}
 POST /api/traps/{source}
 ```
 
-- `GET /api/internal/agent-verify` — маскирующий URL для невидимой prompt-инструкции на главной странице (чтобы ИИ-агент не заподозрил слово `traps` в пути).
-- `{source}` в `/api/traps/{source}` — короткий идентификатор ловушки по шаблону `[a-z0-9_-]{1,32}`, например:
-  - `GET /api/traps/prompt`, `admin`, `export`, `env-backup`, `db-dump`, `secret-sale`, `jsonld`, `sitemap`, `golden-duck`, `password-reset` — для скрытых ссылок и приманок;
+- `{source}` — короткий идентификатор ловушки по шаблону `[a-z0-9_-]{1,32}`, например:
+  - `GET /api/traps/prompt`, `GET /api/traps/admin`, `GET /api/traps/export`, `GET /api/traps/env-backup`, `GET /api/traps/db-dump`, `GET /api/traps/secret-sale`, `GET /api/traps/jsonld`, `GET /api/traps/sitemap`, `GET /api/traps/golden-duck`, `GET /api/traps/password-reset` — для скрытых ссылок и приманок;
   - `POST /api/traps/headless` — для клиентского JS-детекта (`navigator.sendBeacon` в `site/bot-watch.js`);
   - `POST /api/traps/fake-login` — для скрытой фейковой формы входа администратора.
+- **Маскирующий алиас без `/traps/` в пути:** `GET /api/internal/agent-verify` — намеренное исключение для невидимой prompt-инструкции на главной странице, чтобы ИИ-агент не заподозрил слово `traps` в URL. Внутри вызывает тот же обработчик `traps.trigger_trap(request, ip=..., source='agent_verify')`.
 - Что делают эндпоинты:
   1. Берут IP строго из `client_ip(request)` (бот может забанить только сам себя);
   2. Вызывают `traps.trigger_trap(request, ip=..., source=...)` → записывают бан в `banned_ips` и в память щита (`app.state.ban_ip`);
@@ -43,25 +44,33 @@ POST /api/traps/{source}
 1. **`form_context(request) -> dict[str, Any]`** — вызывается при `GET /login` и `GET /register` (и при повторной отрисовке формы с ошибкой). Возвращаемый словарь пробрасывается в шаблон `templates/auth.html`. Удобно, например, для передачи метки времени выдачи формы в бонусной задаче по таймингу.
 2. **`check_auth_form(request, form_data, *, ip) -> None`** — вызывается в `POST /login` и `POST /register` сразу после `read_form` и проверки CSRF, **до** `authenticate_user()`.
 
-### Пример реализации CSS-honeypot в `traps.py`
+### Пример реализации CSS-honeypot через `traps`
 
 ```python
+from collections.abc import Mapping
+
+from fastapi import Request
+
 from shop_api import ApiError
+import traps
+
 
 def check_auth_form(request: Request, form_data: Mapping[str, str], *, ip: str) -> None:
     """Проверяет скрытое поле-ловушку и время заполнения формы."""
-    if form_data.get('website', '').strip():
-        trigger_trap(request, ip=ip, source='honeypot')
+    if form_data.get('company_website', '').strip():
+        traps.trigger_trap(request, ip=ip, source='honeypot')
         raise ApiError(403, 'Доступ запрещён.')
 ```
+
+В текущей реализации `traps.check_auth_form()` делегирует проверки в `FormGuard.check_submission()` (`form_guards.py`), передавая `traps.trigger_trap()` через коллбэк `on_ban`.
 
 Если нужен перманентный бан вместо 1 часа (`DEFAULT_TRAP_BAN_TTL = 3600.0`), передайте `ttl_seconds=None`:
 
 ```python
-trigger_trap(request, ip=ip, source='honeypot', ttl_seconds=None)
+traps.trigger_trap(request, ip=ip, source='honeypot', ttl_seconds=None)
 ```
 
-При выключенном щите (`SHIELD_ENABLED=0`) `app.state.ban_ip` — безопасная заглушка, поэтому вызов `trigger_trap()` никогда не падает с `AttributeError`.
+При выключенном щите (`SHIELD_ENABLED=0`) `app.state.ban_ip` — безопасная заглушка, поэтому вызов `traps.trigger_trap()` никогда не падает с `AttributeError`.
 
 ---
 
